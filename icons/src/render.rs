@@ -60,6 +60,19 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// 转成 gpui `RenderImage` 可用的帧：交换 R/B 通道。
+///
+/// gpui 的 `RenderImage` 按 **BGRA** 解释字节（gpui-pre `assets.rs`：
+/// "A cached and processed image, in BGRA format"），而 image crate 解码与
+/// resvg 栅格化都产出 RGBA；直接上传会导致红蓝互换（橙 #F5AB00 显示成
+/// 蓝 #00ABF5）。alpha 保持原位。
+pub fn to_gpui_frame(mut frame: image::Frame) -> image::Frame {
+    for pixel in frame.buffer_mut().chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    frame
+}
+
 /// 解码图像数据为帧序列（webp，含动图）。
 pub fn decode_frames(
     data: &[u8],
@@ -236,6 +249,14 @@ mod tests {
     use super::*;
     use crate::dci::{DciFile, FileType};
     use crate::layout::IconSet;
+
+    #[test]
+    fn gpui_frame_swaps_red_and_blue() {
+        // gpui RenderImage 按 BGRA 解释字节；上传前须把 RGBA 的 R/B 互换。
+        let rgba = image::RgbaImage::from_raw(1, 1, vec![245, 171, 0, 255]).unwrap();
+        let frame = to_gpui_frame(image::Frame::new(rgba));
+        assert_eq!(frame.buffer().as_raw(), &[0, 171, 245, 255]);
+    }
 
     fn first_system_dci() -> DciFile {
         let mut v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")

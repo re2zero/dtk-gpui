@@ -14,7 +14,7 @@
   "proposal": "approved",
   "plan": "approved"
  },
- "current_milestone": "M1",
+ "current_milestone": "M2",
  "has_plan": true,
  "budget": {
   "max_rounds": 40,
@@ -320,7 +320,7 @@
    "id": "T10",
    "title": "widgets：按钮族——DPushButton/DSuggestButton/DWarningButton/DIconButton(hover 放大动画)/DToolButton/DButtonBox(滑块动画)/DFloatingButton/DCommandLinkButton；generatedBrush 等价 hover/press 特征色",
    "milestone": "M2",
-   "status": "todo",
+   "status": "done",
    "depends": [
     "T2",
     "T4"
@@ -339,18 +339,21 @@
     "rounds": 0
    },
    "crash_count": 0,
-   "attempts": 0,
+   "attempts": 2,
    "claimed_by": null,
    "claimed_at": null,
-   "result": null,
+   "result": {
+    "exit": 0,
+    "tail": "te {\n    | ----------------- method in this implementation\n...\n329 |     fn bytes(&self, path: &Path) -> Option<Arc<Vec<u8>>> {\n    |        ^^^^^\n\nwarning: `icons` (lib) generated 6 warnings (run `cargo fix --lib -p icons` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+   },
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T22:54:43+08:00"
   },
   {
    "id": "T11",
    "title": "widgets：输入族——DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit(编辑态)/DFileChooserEdit/DSpinBox/DTextEdit",
    "milestone": "M2",
-   "status": "todo",
+   "status": "done",
    "depends": [
     "T2",
     "T4"
@@ -369,18 +372,21 @@
     "rounds": 0
    },
    "crash_count": 0,
-   "attempts": 0,
+   "attempts": 2,
    "claimed_by": null,
    "claimed_at": null,
-   "result": null,
+   "result": {
+    "exit": 0,
+    "tail": "      |\n    |             help: remove this `mut`\n    |\n    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `widgets` (lib test) generated 1 warning (run `cargo fix --lib -p widgets --tests` to apply 1 suggestion)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+   },
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T23:13:10+08:00"
   },
   {
    "id": "T12",
    "title": "widgets：选择器族——DSwitchButton(轨道24x20/30x24)/DCheckBox/DRadioButton/DSlider(横竖+刻度)",
    "milestone": "M2",
-   "status": "todo",
+   "status": "done",
    "depends": [
     "T2",
     "T4"
@@ -399,18 +405,21 @@
     "rounds": 0
    },
    "crash_count": 0,
-   "attempts": 0,
+   "attempts": 1,
    "claimed_by": null,
    "claimed_at": null,
-   "result": null,
+   "result": {
+    "exit": 0,
+    "tail": "nal, prefix it with an underscore: `_pos`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `widgets` (lib test) generated 3 warnings (run `cargo fix --lib -p widgets --tests` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+   },
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T23:20:48+08:00"
   },
   {
    "id": "T13",
    "title": "widgets：进度与加载——DProgressBar/DColoredProgressBar/DIndeterminateProgressBar/DSpinner(三尺寸)",
    "milestone": "M2",
-   "status": "todo",
+   "status": "done",
    "depends": [
     "T2",
     "T4"
@@ -429,18 +438,21 @@
     "rounds": 0
    },
    "crash_count": 0,
-   "attempts": 0,
+   "attempts": 2,
    "claimed_by": null,
    "claimed_at": null,
-   "result": null,
+   "result": {
+    "exit": 0,
+    "tail": "nal, prefix it with an underscore: `_pos`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `widgets` (lib test) generated 3 warnings (run `cargo fix --lib -p widgets --tests` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+   },
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T23:30:34+08:00"
   },
   {
    "id": "T14",
    "title": "widgets：容器与基础对话框——DFrame/DHorizontalLine/DVerticalLine/DDialog(宽380/圆角4/按钮 Normal-Warning-Recommend)/DInputDialog",
    "milestone": "M2",
-   "status": "todo",
+   "status": "doing",
    "depends": [
     "T2",
     "T4"
@@ -460,17 +472,17 @@
    },
    "crash_count": 0,
    "attempts": 0,
-   "claimed_by": null,
-   "claimed_at": null,
+   "claimed_by": "runner-lane1-round1",
+   "claimed_at": "2026-11-28T23:46:32+08:00",
    "result": null,
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T23:46:32+08:00"
   },
   {
    "id": "T15",
    "title": "widgets：DStyledItemDelegate 等价（三背景型 ClipCorner/Rounded/NoBackground+margins）+DListView+DBounceAnimation 回弹动画",
    "milestone": "M3",
-   "status": "todo",
+   "status": "done",
    "depends": [
     "T2",
     "T4"
@@ -489,12 +501,15 @@
     "rounds": 0
    },
    "crash_count": 0,
-   "attempts": 0,
+   "attempts": 1,
    "claimed_by": null,
    "claimed_at": null,
-   "result": null,
+   "result": {
+    "exit": 0,
+    "tail": "nal, prefix it with an underscore: `_pos`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `widgets` (lib test) generated 4 warnings (run `cargo fix --lib -p widgets --tests` to apply 3 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+   },
    "created": "2026-11-28T21:47:57+08:00",
-   "updated": "2026-11-28T21:47:57+08:00"
+   "updated": "2026-11-28T23:48:31+08:00"
   },
   {
    "id": "T16",
@@ -914,17 +929,43 @@
    "updated": "2026-11-28T21:47:57+08:00"
   }
  ],
- "done": 9,
+ "done": 14,
  "total": 29,
- "percent": 31,
+ "percent": 48,
  "status_counts": {
-  "done": 9,
-  "todo": 20
+  "done": 14,
+  "doing": 1,
+  "todo": 14
  },
- "sessions": [],
+ "sessions": [
+  {
+   "n": 3,
+   "session_id": "sess_16a2882a-f5b4-4339-8206-882d2097d08b",
+   "started": "2026-11-28T23:46:33+08:00",
+   "ended": null,
+   "handoff": null,
+   "status": "active"
+  },
+  {
+   "n": 4,
+   "session_id": "sess_b1d7dc07-4a84-4141-b393-b03f5b8f9cca",
+   "started": "2026-11-28T23:59:04+08:00",
+   "ended": null,
+   "handoff": null,
+   "status": "skipped"
+  },
+  {
+   "n": 5,
+   "session_id": "sess_82e078d2-f1b6-4167-9aad-d0876dbbce8e",
+   "started": "2026-11-29T00:00:35+08:00",
+   "ended": "2026-11-29T00:00:35+08:00",
+   "handoff": ".relay/journal/HANDOFF-003.md",
+   "status": "done"
+  }
+ ],
  "runs": [],
  "audits": [],
  "alert": "",
- "heartbeat_age": 3586,
- "updated": "2026-11-28 22:50:42"
+ "heartbeat_age": 57,
+ "updated": "2026-11-29 00:00:36"
 }

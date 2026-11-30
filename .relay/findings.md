@@ -15,3 +15,4 @@
 - 2026-11-28 21:55 [M0·#1] oracle.sh 已验证：--check 截首页、--page Slider 点击导航精准命中侧边栏第3项；capture 前鼠标移出窗口防 hover/浮层污染。golden/ 基准图入库。
 - 2026-11-28 22:07 [M0·#1] T2 关键语义发现：adjustColor 的 L 微调走 HSL 域且 Qt getHsl/fromHsl 有整数舍入——light 模式按钮 hover L-10 实际是 #E5E5E5→#CECECE（变深不是变浅）；gpui-pre App 无 update_global，只有 global_mut + set_global；gpui-kit 在根 pub use ::gpui::*，依赖写 use gpui_kit::* 即可，无需直接依赖 gpui。
 - 2026-11-28 22:22 [M1·#1] DCI 解析实测确认：真实 bloom .dci 包内层级为 /<size>/<mode.theme>/<scale>/<layer>（scale 层在 mode.theme 之下）；alias symlink 的 target 解析目标存在于包内且 data_ref 可达。
+- 2026-11-28 22:50 [M1·#1] XDG SVG 渲染教训：gpui 的 svg().data() 对带 CSS <style> 的 currentColor SVG 静默不渲染（无错误日志）；改用 usvg 0.46 + resvg 0.46 自研栅格化（Options.style_sheet 注入 .ColorScheme-* 即可正确换色）。另：RenderOnce 类型必须 #[derive(IntoElement)] 才能进 AnyElement；gallery 传给 find_xdg_icon 的是裸图标名（context 由查找链拼）。

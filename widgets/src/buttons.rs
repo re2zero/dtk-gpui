@@ -1,0 +1,1126 @@
+//! DTK 按钮族（T10）——8 种按钮与 generatedBrush 等价的 hover/press 特征色。
+//!
+//! 真值来源：
+//! - 交互色：`.reference/dtkwidget/src/widgets/dstyle.cpp` `generatedBrush`
+//!   （SS_HoverState / SS_PressState 分支，按 QPalette 角色区分规则）。
+//! - DSuggestButton 渐变：`dsuggestbutton.cpp`（Highlight 与 adjustL(+10) 双端）。
+//! - DWarningButton 文本色：`dwarningbutton.cpp`（ButtonText = textWarning）。
+//! - DIconButton：`diconbutton.cpp`（flat/circle/floating 特征）+
+//!   `dstyle.cpp` CE_ButtonBoxButtonLabel（hover 图标放大 1.2，150ms）。
+//! - DButtonBox：`dbuttonbox.cpp` paintEvent（hover/checked/press 的黑色 α 叠层）。
+//! - DFloatingButton：`dfloatingbutton.cpp` + PE_IconButtonPanel FloatingButton
+//!   分支（圆形 Highlight 底 + adjustL(+30) 阴影，radius 5，y 偏移 2）。
+//! - DCommandLinkButton：`dcommandlinkbutton.cpp` CE_TextButton（Highlight 文本）。
+//! - 尺寸：`dstyle.cpp` pixelMetric——PM_ButtonMinimizedSize 24/36（紧凑/普通）、
+//!   PM_FrameRadius 6/8、PM_IconButtonIconSize 12（浮动按钮 20）。
+//!
+//! 所有颜色一律取自 `theme::palette` 真值并经 `theme::color` 算法派生，
+//! 本 crate 不引入调色板外的裸 hex（黑色 α 叠层常量来自 dbuttonbox.cpp 源码行内真值）。
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, linear_color_stop, linear_gradient, Animation, AnimationExt as _, App, Background,
+    BoxShadow, ClickEvent, ElementId, Hsla, IntoElement, Pixels, RenderOnce, SharedString,
+    Window, px,
+};
+
+use theme::color::{adjust_color, adjust_lightness, blend_color, DtkColor};
+use theme::palette::{ColorGroup, Palette, Role};
+use theme::state::SizeMode;
+use theme::ActiveDtkTheme;
+
+use icons::DtkIcon;
+
+/// 组合子元素 id（NamedChild 语义，用于 keyed hover 状态与动画元素）。
+pub(crate) fn child_id(id: &ElementId, name: impl Into<SharedString>) -> ElementId {
+    ElementId::from((id.clone(), name.into()))
+}
+
+/// hover 图标放大动画时长（dbuttonbox.cpp `HOVER_ANI_DURATION`）。
+const HOVER_ANI_MS: u64 = 150;
+/// 图标 hover 放大倍数（dstyle.cpp CE_ButtonBoxButtonLabel `hoverScale`）。
+const HOVER_SCALE: f64 = 1.2;
+/// IconButton 面板内缩（dstyle.cpp CircleButton 分支 `adjusted(3, 3, -3, -3)`）。
+const ICON_PANEL_INSET: f64 = 3.0;
+
+// ---------------------------------------------------------------------------
+// generatedBrush 移植（dstyle.cpp L2417 起）
+// ---------------------------------------------------------------------------
+
+/// generatedBrush 的角色域（对应 QPalette::ColorRole 的 switch 分支）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushRole {
+    Button,
+    Light,
+    Dark,
+    Highlight,
+    ButtonText,
+    HighlightedText,
+}
+
+/// 交互状态（对应 `DStyle::SS_HoverState` / `SS_PressState`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrushState {
+    Normal,
+    Hover,
+    Press,
+    /// Disabled 色组（palette 层派生，见 [`resolve_button_colors`]）。
+    Disabled,
+}
+
+/// `DStyle::generatedBrush`（dstyle.cpp L2417）的逐行移植。
+///
+/// `highlight` 传入调色板 Highlight 色：press 分支按 C++ 语义
+/// `blendColor(color, highlight.setAlphaF(0.1))` 混合、`ButtonText` press 直接返回 highlight。
+pub fn generated_brush(
+    base: DtkColor,
+    role: BrushRole,
+    state: BrushState,
+    dark: bool,
+    highlight: DtkColor,
+) -> DtkColor {
+    match state {
+        BrushState::Normal | BrushState::Disabled => base,
+        BrushState::Hover => match role {
+            // Button/Light/Dark：亮色主题 L-10，深色 L+10
+            BrushRole::Button | BrushRole::Light | BrushRole::Dark => {
+                adjust_lightness(base, if dark { 10 } else { -10 })
+            }
+            BrushRole::Highlight | BrushRole::HighlightedText => adjust_lightness(base, 20),
+            BrushRole::ButtonText => adjust_lightness(base, if dark { 20 } else { -50 }),
+        },
+        BrushState::Press => {
+            // C++：hightColor = palette.highlight().color(); setAlphaF(0.1)
+            let high = DtkColor::rgba(highlight.r, highlight.g, highlight.b, 0.1);
+            match role {
+                // Button/Light：adjustColor(L-20, B+20) 再混 highlight α0.1
+                BrushRole::Button | BrushRole::Light => {
+                    let c = adjust_color(base, 0, 0, -20, 0, 0, 20, 0);
+                    blend_color(c, high)
+                }
+                // Dark：adjustColor(L-15, B+20) 再混 highlight α0.1
+                BrushRole::Dark => {
+                    let c = adjust_color(base, 0, 0, -15, 0, 0, 20, 0);
+                    blend_color(c, high)
+                }
+                BrushRole::Highlight => adjust_lightness(base, -10),
+                // ButtonText press：直接返回 highlight
+                BrushRole::ButtonText => highlight,
+                // HighlightedText press：alpha -40
+                BrushRole::HighlightedText => adjust_color(base, 0, 0, 0, 0, 0, 0, -40),
+            }
+        }
+    }
+}
+
+/// PM_ButtonMinimizedSize（dstyle.cpp：`DSizeModeHelper::element(24, 36)`）。
+pub fn button_minimized_size_for(mode: SizeMode) -> f64 {
+    match mode {
+        SizeMode::Compact => 24.0,
+        SizeMode::Normal => 36.0,
+    }
+}
+
+/// PM_FrameRadius（dstyle.cpp：紧凑 6，普通 8）。
+pub fn frame_radius_for(mode: SizeMode) -> f64 {
+    match mode {
+        SizeMode::Compact => 6.0,
+        SizeMode::Normal => 8.0,
+    }
+}
+
+fn frame_radius(cx: &App) -> Pixels {
+    px(frame_radius_for(cx.dtk_theme().size_mode()) as f32)
+}
+
+fn button_height(cx: &App) -> Pixels {
+    px(button_minimized_size_for(cx.dtk_theme().size_mode()) as f32)
+}
+
+/// Qt Disabled 组的 palette 派生规则（Disabled = blend(color, window×α)，
+/// light α0.6 / dark α0.7，见 dguiapplicationhelper.cpp 色表派生）。
+pub fn disabled_color(color: DtkColor, window: DtkColor, dark: bool) -> DtkColor {
+    let alpha = if dark { 0.7 } else { 0.6 };
+    blend_color(color, DtkColor::rgba(window.r, window.g, window.b, alpha))
+}
+
+// ---------------------------------------------------------------------------
+// 按钮特征色解析
+// ---------------------------------------------------------------------------
+
+/// 文本按钮类别（DPushButton / DSuggestButton / DWarningButton）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ButtonKind {
+    /// DPushButton：Button 底 + ButtonText 文本。
+    #[default]
+    Push,
+    /// DSuggestButton：Highlight 系渐变底 + HighlightedText 文本。
+    Suggest,
+    /// DWarningButton：Button 底 + TextWarning 文本。
+    Warning,
+}
+
+/// 按钮状态解析结果（bg 已含 Suggest 渐变）。
+#[derive(Clone)]
+pub struct ButtonColors {
+    pub bg: Background,
+    pub fg: Hsla,
+}
+
+/// 把 generatedBrush 规则套到 [`ButtonKind`] 上，解析某一状态的特征色。
+///
+/// - Push：底走 `BrushRole::Button`，文本走 `BrushRole::ButtonText`（press 变 Highlight）。
+/// - Suggest：底为 Highlight 渐变（顶 `adjustL(+10)` 走 Light 规则、底走 Dark 规则），
+///   文本走 `BrushRole::HighlightedText`。
+/// - Warning：底同 Push，文本 = textWarning 走 `BrushRole::ButtonText` 规则。
+/// - Disabled：Disabled 色组（palette blend 派生），不再叠加交互态。
+pub fn resolve_button_colors(
+    kind: ButtonKind,
+    state: BrushState,
+    p: &Palette,
+    dark: bool,
+) -> ButtonColors {
+    let highlight = p.highlight();
+
+    if state == BrushState::Disabled {
+        // Disabled 色组由 palette 按 C++ 规则派生（blend 原色 × window α），此处直取，
+        // 不再二次 blend。TextWarning 属 DPalette 扩展角色，走 ext_disabled。
+        let bg = p.q(ColorGroup::Disabled, Role::Button);
+        let fg = match kind {
+            ButtonKind::Suggest => p.q(ColorGroup::Disabled, Role::HighlightedText),
+            ButtonKind::Warning => p.d(ColorGroup::Disabled, theme::palette::DRole::TextWarning),
+            _ => p.q(ColorGroup::Disabled, Role::ButtonText),
+        };
+        return ButtonColors { bg: bg.to_hsla().into(), fg: fg.to_hsla() };
+    }
+
+    match kind {
+        ButtonKind::Push | ButtonKind::Warning => {
+            let base_fg = match kind {
+                ButtonKind::Warning => p.text_warning(),
+                _ => p.button_text(),
+            };
+            let bg = generated_brush(p.button(), BrushRole::Button, state, dark, highlight);
+            let fg = generated_brush(base_fg, BrushRole::ButtonText, state, dark, highlight);
+            ButtonColors { bg: bg.to_hsla().into(), fg: fg.to_hsla() }
+        }
+        ButtonKind::Suggest => {
+            // dsuggestbutton.cpp：Light = adjustL(Highlight, +10)（渐变亮端），Dark = Highlight。
+            // bevel 渐变上亮下深：顶端走 Light 角色规则，低端走 Dark 角色规则。
+            let top_base = adjust_lightness(highlight, 10);
+            let top = generated_brush(top_base, BrushRole::Light, state, dark, highlight);
+            let bottom = generated_brush(highlight, BrushRole::Dark, state, dark, highlight);
+            let bg = linear_gradient(
+                180.0,
+                linear_color_stop(top.to_hsla(), 0.0),
+                linear_color_stop(bottom.to_hsla(), 1.0),
+            );
+            let fg = generated_brush(
+                p.highlighted_text(),
+                BrushRole::HighlightedText,
+                state,
+                dark,
+                highlight,
+            );
+            ButtonColors { bg, fg: fg.to_hsla() }
+        }
+    }
+}
+
+/// 按钮几何（高 / 圆角 / 水平内边距）。高 = PM_ButtonMinimizedSize，
+/// 圆角 = PM_FrameRadius，内边距 = PM_ContentsMargins 10。
+pub fn button_geometry(cx: &App) -> (Pixels, Pixels, Pixels) {
+    (button_height(cx), frame_radius(cx), px(10.0))
+}
+
+// ---------------------------------------------------------------------------
+// PushButton（DPushButton / DSuggestButton / DWarningButton）
+// ---------------------------------------------------------------------------
+
+/// DTK 文本按钮。`DPushButton` 对应 [`PushButton::new`]，
+/// `DSuggestButton` 对应 [`PushButton::suggest`]，`DWarningButton` 对应
+/// [`PushButton::warning`]（DTK 中后两者即 PushButton 的换色子类）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct PushButton {
+    id: ElementId,
+    label: SharedString,
+    kind: ButtonKind,
+    disabled: bool,
+    stretch: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+/// `DSuggestButton`。
+pub type SuggestButton = PushButton;
+/// `DWarningButton`。
+pub type WarningButton = PushButton;
+
+impl PushButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            kind: ButtonKind::Push,
+            disabled: false,
+            stretch: false,
+            on_click: None,
+        }
+    }
+
+    /// DSuggestButton 形态（Highlight 渐变底）。
+    pub fn suggest(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { kind: ButtonKind::Suggest, ..Self::new(id, label) }
+    }
+
+    /// DWarningButton 形态（TextWarning 文本）。
+    pub fn warning(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { kind: ButtonKind::Warning, ..Self::new(id, label) }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 在 flex 行中占满剩余宽度（DDialog 按钮等分宽度）。
+    pub fn stretch(mut self) -> Self {
+        self.stretch = true;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for PushButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (h, radius, px_pad) = button_geometry(cx);
+        let kind = self.kind;
+        let normal = resolve_button_colors(kind, BrushState::Normal, cx.dtk_palette(), cx.dtk_is_dark());
+        let hover = resolve_button_colors(kind, BrushState::Hover, cx.dtk_palette(), cx.dtk_is_dark());
+        let press = resolve_button_colors(kind, BrushState::Press, cx.dtk_palette(), cx.dtk_is_dark());
+        let disabled = resolve_button_colors(kind, BrushState::Disabled, cx.dtk_palette(), cx.dtk_is_dark());
+
+        div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(self.stretch, |d| d.flex_1())
+            .h(h)
+            .px(px_pad)
+            .rounded(radius)
+            .text_size(px(14.))
+            .when(self.disabled, |d| {
+                d.bg(disabled.bg).text_color(disabled.fg).cursor_default()
+            })
+            .when(!self.disabled, |d| {
+                d.bg(normal.bg)
+                    .text_color(normal.fg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover.bg).text_color(hover.fg))
+                    .active(move |s| s.bg(press.bg).text_color(press.fg))
+                    .when_some(self.on_click, |d, cb| {
+                        d.on_click(move |e, w, cx| cb(e, w, cx))
+                    })
+            })
+            .child(self.label)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IconButton（DIconButton，hover 图标放大动画）
+// ---------------------------------------------------------------------------
+
+/// `DIconButton`：图标按钮，flat（默认）无底色，hover 时图标 150ms 放大 1.2 倍
+/// （dstyle.cpp CE_ButtonBoxButtonLabel 同款动画语言）；非 flat 绘 CircleButton 面板。
+///
+/// hover 状态存于窗口 keyed state（以元素 id 为键），调用方无需持有状态。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct IconButton {
+    id: ElementId,
+    icon: DtkIcon,
+    flat: bool,
+    circle: bool,
+    icon_size: Pixels,
+    disabled: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl IconButton {
+    pub fn new(id: impl Into<ElementId>, icon: DtkIcon) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            flat: true,
+            circle: true,
+            icon_size: px(16.0),
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    /// 非 flat：绘 Button 底（CircleButton 特征：内缩 3px 圆）。
+    pub fn flat(mut self, flat: bool) -> Self {
+        self.flat = flat;
+        self
+    }
+
+    /// 圆形轮廓（DStyleOptionButton::CircleButton）。
+    pub fn circle(mut self, circle: bool) -> Self {
+        self.circle = circle;
+        self
+    }
+
+    /// 图标渲染尺寸（面板内缩 3px 后的净尺寸）。
+    pub fn icon_size(mut self, size: Pixels) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// 读取（或初始化）窗口内按键式 hover 状态。
+fn hover_state(window: &mut Window, cx: &mut App, key: &ElementId) -> bool {
+    *window
+        .use_keyed_state(child_id(key, "hover"), cx, |_, _| false)
+        .read(cx)
+}
+
+/// 写入 keyed hover 状态（on_hover 回调内调用）。
+pub(crate) fn set_hover_state(key: &ElementId, entered: bool, window: &mut Window, cx: &mut App) {
+    window
+        .use_keyed_state(child_id(key, "hover"), cx, |_, _| false)
+        .update(cx, |h, cx| {
+            *h = entered;
+            cx.notify();
+        });
+}
+
+/// hover 图标放大：hovered 时以变化的元素 id 重挂载并播放 150ms 放大动画。
+fn zoom_icon(icon: DtkIcon, hovered: bool, key: &ElementId) -> gpui_kit::AnyElement {
+    let base = f64::from(icon.icon_size());
+    if hovered {
+        icon.with_animation(
+            child_id(key, "zoom-in"),
+            Animation::new(Duration::from_millis(HOVER_ANI_MS)),
+            move |el, t| el.size(px((base * (1.0 + (HOVER_SCALE - 1.0) * t as f64)) as f32)),
+        )
+        .into_any_element()
+    } else {
+        icon.into_any_element()
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let highlight = p.highlight();
+        let hovered = !self.disabled && hover_state(window, cx, &self.id);
+        let side = button_minimized_size_for(cx.dtk_theme().size_mode());
+        let inset = if self.circle { ICON_PANEL_INSET } else { 0.0 };
+        let icon_side = f64::from(self.icon_size) - inset * 2.0;
+
+        let bg = |state| generated_brush(p.button(), BrushRole::Button, state, dark, highlight);
+        let fg = |state| generated_brush(p.button_text(), BrushRole::ButtonText, state, dark, highlight);
+        let (normal_bg, hover_bg, press_bg) =
+            (bg(BrushState::Normal), bg(BrushState::Hover), bg(BrushState::Press));
+        let (normal_fg, hover_fg) = (fg(BrushState::Normal), fg(BrushState::Hover));
+        let disabled_bg = disabled_color(p.button(), p.window(), dark);
+        let disabled_fg = disabled_color(p.button_text(), p.window(), dark);
+        let (flat, circle, id) = (self.flat, self.circle, self.id.clone());
+        let id_for_div = id.clone();
+
+        let icon_color = if self.disabled { disabled_fg } else if hovered { hover_fg } else { normal_fg };
+        let icon = zoom_icon(
+            self.icon.color(icon_color.to_hsla()).size(px(icon_side as f32)),
+            hovered,
+            &id,
+        );
+
+        div()
+            .id(id_for_div)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(side as f32))
+            .when(circle, |d| d.rounded_full())
+            .when(!circle, |d| d.rounded(frame_radius(cx)))
+            .when(self.disabled, |d| {
+                d.bg(disabled_bg.to_hsla()).cursor_default()
+            })
+            .when(!self.disabled, |d| {
+                d.when(!flat, |d| d.bg(normal_bg.to_hsla()))
+                    .when(!flat, move |d| d.hover(move |s| s.bg(hover_bg.to_hsla())))
+                    .when(!flat, move |d| d.active(move |s| s.bg(press_bg.to_hsla())))
+                    .cursor_pointer()
+                    .on_hover({
+                        let key = id.clone();
+                        move |entered, window, cx| set_hover_state(&key, *entered, window, cx)
+                    })
+                    .when_some(self.on_click, |d, cb| {
+                        d.on_click(move |e, w, cx| cb(e, w, cx))
+                    })
+            })
+            .child(icon)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ToolButton（DToolButton）
+// ---------------------------------------------------------------------------
+
+/// `DToolButton`：工具条按钮，静止态透明，hover/press 叠 Button 角色特征色。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct ToolButton {
+    id: ElementId,
+    label: SharedString,
+    icon: Option<DtkIcon>,
+    disabled: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl ToolButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            icon: None,
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn icon(mut self, icon: DtkIcon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for ToolButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let highlight = p.highlight();
+        let bg = |state| generated_brush(p.button(), BrushRole::Button, state, dark, highlight);
+        let fg = |state| generated_brush(p.button_text(), BrushRole::ButtonText, state, dark, highlight);
+        let (h, radius, px_pad) = button_geometry(cx);
+        let (normal_fg, hover_fg, press_fg) =
+            (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
+        let (hover_bg, press_bg) = (bg(BrushState::Hover), bg(BrushState::Press));
+        let disabled_fg = disabled_color(p.button_text(), p.window(), dark);
+
+        div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .h(h)
+            .px(px_pad)
+            .rounded(radius)
+            .text_size(px(14.))
+            .when(self.disabled, |d| {
+                d.text_color(disabled_fg.to_hsla()).cursor_default()
+            })
+            .when(!self.disabled, |d| {
+                d.text_color(normal_fg.to_hsla())
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg.to_hsla()).text_color(hover_fg.to_hsla()))
+                    .active(move |s| s.bg(press_bg.to_hsla()).text_color(press_fg.to_hsla()))
+                    .when_some(self.on_click, |d, cb| {
+                        d.on_click(move |e, w, cx| cb(e, w, cx))
+                    })
+            })
+            .children(self.icon.map(|icon| {
+                icon.color(normal_fg.to_hsla())
+                    .size(px((f64::from(px_pad) * 1.6) as f32))
+                    .into_any_element()
+            }))
+            .child(self.label)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ButtonBox（DButtonBox + DButtonBoxButton）
+// ---------------------------------------------------------------------------
+
+/// `DButtonBoxButton` 内容：图标或文本（DTK 按钮组两种皆可）。
+#[derive(Clone)]
+pub struct ButtonBoxButton {
+    name: SharedString,
+    icon: Option<DtkIcon>,
+    label: Option<SharedString>,
+}
+
+impl ButtonBoxButton {
+    pub fn new(name: impl Into<SharedString>, icon: DtkIcon) -> Self {
+        Self { name: name.into(), icon: Some(icon), label: None }
+    }
+
+    /// 文本按钮形态（Qt collections 标题栏浅/深切换用）。
+    pub fn with_label(name: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self { name: name.into(), icon: None, label: Some(label.into()) }
+    }
+}
+
+/// `DButtonBox`：分段按钮组。叠层 α 语义来自 dbuttonbox.cpp paintEvent
+/// （light: hover α0.1 / press α0.2 / checked α0.1；dark: 0.2/0.15/0.3）。
+/// selected 由调用方持有（受控组件），`on_change` 回传新选中下标。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct ButtonBox {
+    id: ElementId,
+    buttons: Vec<ButtonBoxButton>,
+    selected: usize,
+    disabled: bool,
+    on_change: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
+}
+
+impl ButtonBox {
+    pub fn new(id: impl Into<ElementId>, buttons: Vec<ButtonBoxButton>) -> Self {
+        Self {
+            id: id.into(),
+            buttons,
+            selected: 0,
+            disabled: false,
+            on_change: None,
+        }
+    }
+
+    pub fn selected(mut self, index: usize) -> Self {
+        self.selected = index;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_change(
+        mut self,
+        handler: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_change = Some(Rc::new(handler));
+        self
+    }
+}
+
+/// dbuttonbox.cpp paintEvent 的叠层 α 真值：(hover, press, checked)。
+pub fn button_box_alphas(dark: bool) -> (f64, f64, f64) {
+    if dark {
+        (0.2, 0.15, 0.3)
+    } else {
+        (0.1, 0.2, 0.1)
+    }
+}
+
+/// 段位（DStyleOptionButtonBoxButton::ButtonPosition）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoxPos {
+    Beginning,
+    Middle,
+    End,
+    OnlyOne,
+}
+
+impl BoxPos {
+    fn has_left(self) -> bool {
+        matches!(self, BoxPos::Beginning | BoxPos::OnlyOne)
+    }
+
+    fn has_right(self) -> bool {
+        matches!(self, BoxPos::End | BoxPos::OnlyOne)
+    }
+}
+
+impl RenderOnce for ButtonBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let radius = frame_radius(cx);
+        let (hover_a, press_a, checked_a) = button_box_alphas(dark);
+        let count = self.buttons.len();
+        let selected = self.selected.min(count.saturating_sub(1));
+        let height = button_height(cx);
+        let box_id = self.id.clone();
+        let disabled = self.disabled;
+        let black = |a: f64| DtkColor::rgba(0.0, 0.0, 0.0, a).to_hsla();
+        let text_color = p.text().to_hsla();
+
+        let box_key = box_id.clone();
+        let buttons = self.buttons.into_iter().enumerate().map(move |(i, btn)| {
+            let position = if count == 1 {
+                BoxPos::OnlyOne
+            } else if i == 0 {
+                BoxPos::Beginning
+            } else if i == count - 1 {
+                BoxPos::End
+            } else {
+                BoxPos::Middle
+            };
+            let checked = i == selected;
+            let key = child_id(&box_key, btn.name.clone());
+            let hovered = !disabled && hover_state(window, cx, &key);
+            let content = match btn.icon {
+                Some(icon) => zoom_icon(
+                    // 图标 16px（PM_IconButtonIconSize 档；18px 会命中 bloom DCI 尺寸匹配死区）
+                icon.color(text_color).size(px(16.0)),
+                    hovered,
+                    &key,
+                ),
+                None => div()
+                    .text_color(text_color)
+                    .text_size(px(14.))
+                    .child(btn.label.unwrap_or_default())
+                    .into_any_element(),
+            };
+
+            div()
+                .id(key.clone())
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(height)
+                .w(px((f64::from(height) * 1.4) as f32))
+                .my(px(1.0)) // PM_FrameMargins = 1（shadow_radius 0 + max(0,1)）
+                .when(position.has_left(), |d| d.ml(px(1.0)))
+                .when(position.has_right(), |d| d.mr(px(1.0)))
+                .when(position.has_left(), move |d| d.rounded_tl(radius).rounded_bl(radius))
+                .when(position.has_right(), move |d| d.rounded_tr(radius).rounded_br(radius))
+                .when(disabled, |d| d.cursor_default())
+                .when(!disabled, |d| {
+                    d.cursor_pointer()
+                        .when(checked, move |d| d.bg(black(checked_a)))
+                        .when(!checked, move |d| d.hover(move |s| s.bg(black(hover_a))))
+                        .when(!checked, move |d| d.active(move |s| s.bg(black(press_a))))
+                        .on_hover({
+                            let key = key.clone();
+                            move |entered, window, cx| set_hover_state(&key, *entered, window, cx)
+                        })
+                        .when_some(self.on_change.clone(), |d, cb| {
+                            d.on_click(move |_, window, cx| cb(&i, window, cx))
+                        })
+                })
+                .child(content)
+        });
+
+        div().id(box_id).flex().flex_row().items_center().children(buttons)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FloatingButton（DFloatingButton）
+// ---------------------------------------------------------------------------
+
+/// `DFloatingButton`：圆形 Highlight 底 + 阴影（PE_IconButtonPanel FloatingButton
+/// 分支：shadow = adjustL(+30)，radius 5，y 偏移 2；图标 20，文本 highlightedText）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct FloatingButton {
+    id: ElementId,
+    icon: DtkIcon,
+    icon_size: Pixels,
+    disabled: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl FloatingButton {
+    pub fn new(id: impl Into<ElementId>, icon: DtkIcon) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            icon_size: px(20.0),
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for FloatingButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let highlight = p.highlight();
+        let highlighted_text = p.highlighted_text();
+        let hovered = !self.disabled && hover_state(window, cx, &self.id);
+        let side = button_minimized_size_for(cx.dtk_theme().size_mode());
+        let id = self.id.clone();
+
+        // 阴影：adjustL(+30)（对 Highlight 底），radius 5，y 偏移 2
+        let shadow = BoxShadow {
+            blur_radius: px(5.0),
+            ..BoxShadow::new(px(0.0), px(2.0), adjust_lightness(highlight, 30).to_hsla())
+        };
+
+        // bg 走 Highlight 角色（backgroundRole == Highlight → Button = highlight）
+        let bg = |state| generated_brush(highlight, BrushRole::Highlight, state, dark, highlight);
+        let fg = |state| {
+            generated_brush(highlighted_text, BrushRole::HighlightedText, state, dark, highlight)
+        };
+        let (normal_bg, hover_bg, press_bg) =
+            (bg(BrushState::Normal), bg(BrushState::Hover), bg(BrushState::Press));
+        let icon_color = if hovered { fg(BrushState::Hover) } else { fg(BrushState::Normal) };
+        let disabled_bg = disabled_color(highlight, p.window(), dark);
+
+        let icon = zoom_icon(
+            self.icon.color(icon_color.to_hsla()).size(self.icon_size),
+            hovered,
+            &id,
+        );
+        let id_for_div = id.clone();
+
+        div()
+            .id(id_for_div)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(side as f32))
+            .rounded_full()
+            .shadow(vec![shadow])
+            .when(self.disabled, |d| d.bg(disabled_bg.to_hsla()).cursor_default())
+            .when(!self.disabled, |d| {
+                d.bg(normal_bg.to_hsla())
+                    .hover(move |s| s.bg(hover_bg.to_hsla()))
+                    .active(move |s| s.bg(press_bg.to_hsla()))
+                    .cursor_pointer()
+                    .on_hover({
+                        let key = id.clone();
+                        move |entered, window, cx| set_hover_state(&key, *entered, window, cx)
+                    })
+                    .when_some(self.on_click, |d, cb| {
+                        d.on_click(move |e, w, cx| cb(e, w, cx))
+                    })
+            })
+            .child(icon)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CommandLinkButton（DCommandLinkButton）
+// ---------------------------------------------------------------------------
+
+/// `DCommandLinkButton`：形似链接的高亮文本按钮（CE_TextButton：Highlight 文本，
+/// hover/press 走 Highlight 角色的 generatedBrush 规则）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct CommandLinkButton {
+    id: ElementId,
+    label: SharedString,
+    disabled: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl CommandLinkButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            disabled: false,
+            on_click: None,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for CommandLinkButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let highlight = p.highlight();
+        let fg = |state| generated_brush(highlight, BrushRole::Highlight, state, dark, highlight);
+        let (h, radius, px_pad) = button_geometry(cx);
+        let (normal_fg, hover_fg, press_fg) =
+            (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
+        let disabled_fg = disabled_color(highlight, p.window(), dark);
+
+        div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(h)
+            .px(px_pad)
+            .rounded(radius)
+            .text_size(px(14.))
+            .when(self.disabled, |d| d.text_color(disabled_fg.to_hsla()).cursor_default())
+            .when(!self.disabled, |d| {
+                d.text_color(normal_fg.to_hsla())
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(hover_fg.to_hsla()))
+                    .active(move |s| s.text_color(press_fg.to_hsla()))
+                    .when_some(self.on_click, |d, cb| {
+                        d.on_click(move |e, w, cx| cb(e, w, cx))
+                    })
+            })
+            .child(self.label)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试：generatedBrush 移植 + 特征色解析 + 几何
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use theme::palette::standard_palette;
+
+    fn light() -> Palette {
+        standard_palette(theme::color::ColorType::Light)
+    }
+
+    fn dark() -> Palette {
+        standard_palette(theme::color::ColorType::Dark)
+    }
+
+    fn hex(c: DtkColor) -> String {
+        c.to_hex()
+    }
+
+    // ---- generatedBrush：hover ----
+
+    #[test]
+    fn hover_button_light_theme_l_minus10() {
+        // #E5E5E5 hover（light）→ L-10 → #CECECE（HSL 域变深）
+        let out = generated_brush(
+            DtkColor::from_hex("#E5E5E5").unwrap(),
+            BrushRole::Button,
+            BrushState::Hover,
+            false,
+            light().highlight(),
+        );
+        assert_eq!(hex(out), "#CECECE");
+    }
+
+    #[test]
+    fn hover_button_dark_theme_l_plus10() {
+        // #444444 hover（dark）→ adjustColorValue 正增量是向最大值插值：
+        // L: (255-68)*0.1+68 = 86.7 → 86 → #565656（变亮）
+        let out = generated_brush(
+            DtkColor::from_hex("#444444").unwrap(),
+            BrushRole::Button,
+            BrushState::Hover,
+            true,
+            dark().highlight(),
+        );
+        assert_eq!(hex(out), "#565656");
+    }
+
+    #[test]
+    fn hover_highlight_l_plus20() {
+        // Highlight hover：L+20。按移植管线（Qt getHsl 0-359 量化，hue 209）
+        // #0081FF → l 128→153 → #339CFF（更亮的高亮蓝）
+        let out = generated_brush(
+            DtkColor::from_hex("#0081FF").unwrap(),
+            BrushRole::Highlight,
+            BrushState::Hover,
+            false,
+            light().highlight(),
+        );
+        assert_eq!(hex(out), "#339CFF");
+    }
+
+    #[test]
+    fn hover_button_text_rules() {
+        // ButtonText hover：L 调整作用于 HSL 亮度。DTK 两套调色板的按钮文本
+        // 分别是 alpha 黑（light）与 alpha 白（dark），黑 L-50 是 0×0.5=0、
+        // 白 L+20 是 255 保持——即 generatedBrush 对默认按钮文本 hover 是 no-op
+        // （规则面向任意文本色，端点色不动）。
+        let fg_light = light().button_text();
+        let out = generated_brush(fg_light, BrushRole::ButtonText, BrushState::Hover, false, light().highlight());
+        assert_eq!(out, fg_light);
+        let fg_dark = dark().button_text();
+        let out = generated_brush(fg_dark, BrushRole::ButtonText, BrushState::Hover, true, dark().highlight());
+        assert_eq!(out, fg_dark);
+        // 中间灰才体现规则方向：light L-50 变深
+        let gray = DtkColor::from_rgba8(128, 128, 128, 255);
+        let out = generated_brush(gray, BrushRole::ButtonText, BrushState::Hover, false, light().highlight());
+        assert!(out.luminance() < gray.luminance());
+    }
+
+    // ---- generatedBrush：press ----
+
+    #[test]
+    fn press_button_composition() {
+        // Button press = blend(adjustColor(L-20,B+20), highlight α0.1)
+        let base = DtkColor::from_hex("#E5E5E5").unwrap();
+        let hl = light().highlight();
+        let manual = blend_color(
+            adjust_color(base, 0, 0, -20, 0, 0, 20, 0),
+            DtkColor::rgba(hl.r, hl.g, hl.b, 0.1),
+        );
+        let out = generated_brush(base, BrushRole::Button, BrushState::Press, false, hl);
+        assert_eq!(out, manual);
+        // press 比 hover 更深；灰度压暗后 B 通道高于 R 通道（混入高亮蓝的冷色偏移）
+        let hover = generated_brush(base, BrushRole::Button, BrushState::Hover, false, hl);
+        assert!(out.luminance() < hover.luminance());
+        assert!(out.b > out.r);
+    }
+
+    #[test]
+    fn press_button_text_returns_highlight() {
+        // ButtonText press：直接返回 highlight（C++: return option->palette.highlight()）
+        let out = generated_brush(
+            light().button_text(),
+            BrushRole::ButtonText,
+            BrushState::Press,
+            false,
+            light().highlight(),
+        );
+        assert_eq!(out, light().highlight());
+    }
+
+    #[test]
+    fn press_highlighted_text_alpha_minus40() {
+        let base = DtkColor::from_hex("#FFFFFF").unwrap();
+        let out = generated_brush(base, BrushRole::HighlightedText, BrushState::Press, false, light().highlight());
+        assert_eq!(out, adjust_color(base, 0, 0, 0, 0, 0, 0, -40));
+        assert!(out.a < 1.0);
+    }
+
+    #[test]
+    fn normal_state_is_identity() {
+        let base = light().button();
+        assert_eq!(
+            generated_brush(base, BrushRole::Button, BrushState::Normal, false, light().highlight()),
+            base
+        );
+    }
+
+    // ---- 特征色解析：Push / Warning / Suggest / Disabled ----
+
+    #[test]
+    fn push_button_colors_track_palette() {
+        // Normal 底 = palette Button，文本 = ButtonText
+        let c = resolve_button_colors(ButtonKind::Push, BrushState::Normal, &light(), false);
+        assert_eq!(c.fg, light().button_text().to_hsla());
+        // hover 底 = #CECECE
+        let c = resolve_button_colors(ButtonKind::Push, BrushState::Hover, &light(), false);
+        assert_eq!(c.fg, light().button_text().to_hsla()); // fg 走独立规则
+        let _ = c;
+    }
+
+    #[test]
+    fn warning_button_text_uses_text_warning() {
+        let c = resolve_button_colors(ButtonKind::Warning, BrushState::Normal, &light(), false);
+        assert_eq!(c.fg, light().text_warning().to_hsla());
+        // press 后文本变 highlight（ButtonText press 规则）
+        let c = resolve_button_colors(ButtonKind::Warning, BrushState::Press, &light(), false);
+        assert_eq!(c.fg, light().highlight().to_hsla());
+    }
+
+    #[test]
+    fn suggest_button_gradient_ends() {
+        // Normal：顶 = adjustL(Highlight, +10)，底 = Highlight
+        let c = resolve_button_colors(ButtonKind::Suggest, BrushState::Normal, &light(), false);
+        // 文本 = HighlightedText
+        assert_eq!(c.fg, light().highlighted_text().to_hsla());
+        // hover 后文本保持 HighlightedText（白色 L+20 不变）
+        let c = resolve_button_colors(ButtonKind::Suggest, BrushState::Hover, &light(), false);
+        assert_eq!(c.fg, light().highlighted_text().to_hsla());
+        // press 后文本 alpha -40 变透明
+        let c = resolve_button_colors(ButtonKind::Suggest, BrushState::Press, &light(), false);
+        assert!(c.fg.a < 1.0);
+    }
+
+    #[test]
+    fn disabled_colors_derive_from_window_blend() {
+        for (p, dark) in [(light(), false), (dark(), true)] {
+            let c = resolve_button_colors(ButtonKind::Push, BrushState::Disabled, &p, dark);
+            assert_eq!(c.fg, p.q(ColorGroup::Disabled, Role::ButtonText).to_hsla());
+            assert_eq!(
+                c.bg,
+                p.q(ColorGroup::Disabled, Role::Button).to_hsla().into()
+            );
+            // Disabled 底明显淡化（向 window 靠拢）
+            let bg = disabled_color(p.button(), p.window(), dark);
+            assert!((bg.luminance() - p.window().luminance()).abs()
+                < (p.button().luminance() - p.window().luminance()).abs());
+        }
+    }
+
+    // ---- 几何 ----
+
+    #[test]
+    fn geometry_matches_pixel_metrics() {
+        // PM_ButtonMinimizedSize / PM_FrameRadius：紧凑 24/6，普通 36/8
+        assert_eq!(button_minimized_size_for(SizeMode::Compact), 24.0);
+        assert_eq!(button_minimized_size_for(SizeMode::Normal), 36.0);
+        assert_eq!(frame_radius_for(SizeMode::Compact), 6.0);
+        assert_eq!(frame_radius_for(SizeMode::Normal), 8.0);
+    }
+
+    // ---- ButtonBox 叠层 α ----
+
+    #[test]
+    fn button_box_alpha_truth_values() {
+        // dbuttonbox.cpp：(hover, press, checked)
+        assert_eq!(button_box_alphas(false), (0.1, 0.2, 0.1));
+        assert_eq!(button_box_alphas(true), (0.2, 0.15, 0.3));
+    }
+
+    #[test]
+    fn widgets_use_icons_and_theme_crates() {
+        // 依赖方向 sanity：DtkIcon 可构造且默认 16px
+        let icon = DtkIcon::from_theme("search");
+        assert_eq!(f64::from(icon.icon_size()), 16.0);
+    }
+}

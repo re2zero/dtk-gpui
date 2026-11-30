@@ -1,0 +1,462 @@
+//! DTK 输入族（T11）——DLineEdit/DPasswordEdit/DSearchEdit/DFileChooserEdit/
+//! DSpinBox/DTextEdit。
+//!
+//! 实现策略：编辑内核用 gpui-kit `Input`/`Textarea`/`NumberInput`（DTK 调色板已
+//! 经 `theme::theme_json` 映射进 gpui-kit 主题，底色/边框/圆角随亮暗切换），
+//! 本 crate 负责把 DTK 像素规格与特征装饰（suggest 眼钮、搜索前缀、文件选择
+//! 后钮、数字步进）套上去。
+//!
+//! 真值来源：
+//! - 输入框高：`dstyle.cpp` PM_ButtonMinimizedSize 24/36（DTK 控件统一最小高）。
+//! - 右侧特征钮宽：`dlineedit_p.h` defaultButtonWidth = DSizeModeHelper(28, 40)。
+//! - 眼钮：`dpasswordedit.cpp`——DSuggestButton 形态 + SP_ShowPassword/HidePassword
+//!   切换 echoMode（DTK 的 findQIcon 名为 password_show/password_hide，本机 bloom
+//!   未内置，取语义近似的 visibility/view-hidden）。
+//! - 搜索框：`dsearchedit.cpp`——search_indicator 前缀图标 + 编辑态清除。
+//!   已知简化：DTK 空闲态图标/文本居中、聚焦后图标 OutCubic 滑到 x=10；此处
+//!   图标常驻 x=10（滑动/居中动画待后续任务补）。
+//! - 文件选择框：`dfilechooseredit.cpp`——LineEdit + DSuggestButton（SP_DirOpenIcon
+//!   → folder-open）。
+//! - DSpinBox：`dspinbox.cpp`——内部即 DLineEdit + 上下步进（QSpinBox 语义）。
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::component::input::{Input, InputState, NumberInput, Textarea, TextareaState};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    div, px, App, ClickEvent, ElementId, Entity, IntoElement, RenderOnce, SharedString, Window,
+};
+
+use icons::DtkIcon;
+use theme::state::SizeMode;
+use theme::ActiveDtkTheme;
+
+use crate::buttons::{
+    button_minimized_size_for, child_id, resolve_button_colors, BrushState, ButtonKind,
+};
+
+/// 眼钮显示态图标（DTK SP_ShowPassword → findQIcon("password_show")，本机近似）。
+pub const ICON_PASSWORD_SHOW: &str = "visibility";
+/// 眼钮隐藏态图标（DTK SP_HidePassword → findQIcon("password_hide")，本机近似）。
+pub const ICON_PASSWORD_HIDE: &str = "view-hidden";
+/// 搜索框前缀图标（DTK SP_IndicatorSearch → findQIcon("search_indicator")）。
+pub const ICON_SEARCH: &str = "search";
+/// 文件选择钮图标（DTK SP_DirOpenIcon 系）。
+pub const ICON_FOLDER_OPEN: &str = "folder-open";
+
+/// DTK 单行输入高（PM_ButtonMinimizedSize 24/36）。
+pub fn line_edit_height_for(mode: SizeMode) -> f64 {
+    button_minimized_size_for(mode)
+}
+
+/// 输入框右侧特征钮宽（dlineedit_p.h defaultButtonWidth = element(28, 40)）。
+pub fn side_button_width_for(mode: SizeMode) -> f64 {
+    match mode {
+        SizeMode::Compact => 28.0,
+        SizeMode::Normal => 40.0,
+    }
+}
+
+/// 搜索框编辑态图标 x（dsearchedit.cpp 动画终点 `QPoint(10, y)`）。
+pub const SEARCH_ICON_EDITING_X: f64 = 10.0;
+
+/// 密码显隐状态机（dpasswordedit.cpp `_q_toggleEchoMode`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum EchoMode {
+    /// 密文（QLineEdit::Password，DTK 初始态）。
+    #[default]
+    Password,
+    /// 明文（QLineEdit::Normal）。
+    Normal,
+}
+
+impl EchoMode {
+    /// 点击眼钮后的新状态。
+    pub fn toggled(self) -> Self {
+        match self {
+            EchoMode::Password => EchoMode::Normal,
+            EchoMode::Normal => EchoMode::Password,
+        }
+    }
+
+    /// 眼钮当前应显示的图标名（密文时提示"显示密码"）。
+    pub fn icon_name(self) -> &'static str {
+        match self {
+            EchoMode::Password => ICON_PASSWORD_SHOW,
+            EchoMode::Normal => ICON_PASSWORD_HIDE,
+        }
+    }
+
+    /// 是否掩码渲染。
+    pub fn is_masked(self) -> bool {
+        self == EchoMode::Password
+    }
+}
+
+/// DSpinBox 数值逻辑（QSpinBox 语义：setValue 截断到范围、stepBy 不回绕）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpinBoxLogic {
+    pub value: i64,
+    pub min: i64,
+    pub max: i64,
+    pub step: i64,
+}
+
+impl SpinBoxLogic {
+    /// Qt 默认范围 [0, 99]、步长 1。
+    pub fn new() -> Self {
+        Self { value: 0, min: 0, max: 99, step: 1 }
+    }
+
+    pub fn with_range(mut self, min: i64, max: i64) -> Self {
+        self.min = min;
+        self.max = max;
+        self.value = self.value.clamp(min, max);
+        self
+    }
+
+    pub fn with_step(mut self, step: i64) -> Self {
+        self.step = step.max(1);
+        self
+    }
+
+    /// `setValue`：截断到 [min, max]。
+    pub fn set_value(&mut self, v: i64) {
+        self.value = v.clamp(self.min, self.max);
+    }
+
+    /// `stepBy(n)`：正向上行到 max 截停，负向下行到 min 截停，不回绕。
+    pub fn step_by(&mut self, n: i64) {
+        let delta = self.step * n;
+        self.value = if delta >= 0 {
+            (self.value + delta).min(self.max)
+        } else {
+            (self.value + delta).max(self.min)
+        };
+    }
+
+    /// 文本解析（QSpinBox::valueFromText 的无区域设置简化：trim 后取整数）。
+    pub fn parse_text(&self, text: &str) -> Option<i64> {
+        text.trim().parse::<i64>().ok().map(|v| v.clamp(self.min, self.max))
+    }
+}
+
+impl Default for SpinBoxLogic {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 文件对话框模式（DFileChooserEdit::fileDialogConf 的对话框种类）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FileDialogMode {
+    /// 选择已存在文件（getOpenFileName）。
+    #[default]
+    OpenFile,
+    /// 保存为新文件（getSaveFileName）。
+    SaveFile,
+    /// 选择目录（getExistingDirectory）。
+    Directory,
+}
+
+impl FileDialogMode {
+    /// 对话框标题（gallery 陈列用）。
+    pub fn title(self) -> &'static str {
+        match self {
+            FileDialogMode::OpenFile => "打开文件",
+            FileDialogMode::SaveFile => "保存文件",
+            FileDialogMode::Directory => "选择目录",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DTK suggest 方形特征钮（眼钮 / 文件选择钮的统一形态）
+// ---------------------------------------------------------------------------
+
+/// suggest 渐变方形钮：输入框右侧的 DSuggestButton 形态（宽 28/40，全高）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct SuggestSideButton {
+    id: ElementId,
+    icon: Option<DtkIcon>,
+    label: Option<SharedString>,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+}
+
+impl SuggestSideButton {
+    pub fn new(id: impl Into<ElementId>, icon: DtkIcon) -> Self {
+        Self { id: id.into(), icon: Some(icon), label: None, on_click: None }
+    }
+
+    pub fn with_label(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), icon: None, label: Some(label.into()), on_click: None }
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for SuggestSideButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let p = cx.dtk_palette().clone();
+        let normal = resolve_button_colors(ButtonKind::Suggest, BrushState::Normal, &p, dark);
+        let hover = resolve_button_colors(ButtonKind::Suggest, BrushState::Hover, &p, dark);
+        let press = resolve_button_colors(ButtonKind::Suggest, BrushState::Press, &p, dark);
+        let w = side_button_width_for(cx.dtk_theme().size_mode());
+        let h = line_edit_height_for(cx.dtk_theme().size_mode());
+        let fg = p.highlighted_text().to_hsla();
+
+        let content = match self.icon {
+            Some(icon) => icon.color(fg).size(px(16.0)).into_any_element(),
+            None => div()
+                .text_color(fg)
+                .text_size(px(14.))
+                .child(self.label.unwrap_or_default())
+                .into_any_element(),
+        };
+
+        div()
+            .id(self.id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(w as f32))
+            .h(px(h as f32))
+            .bg(normal.bg)
+            .text_color(fg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover.bg))
+            .active(move |s| s.bg(press.bg))
+            .when_some(self.on_click, |d, cb| d.on_click(move |e, w, cx| cb(e, w, cx)))
+            .child(content)
+    }
+}
+
+/// DPasswordEdit 眼钮：suggest 方钮 + 回应式图标（密文 visibility / 明文 view-hidden）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct PasswordEyeButton {
+    id: ElementId,
+    state: Entity<InputState>,
+    echo: Rc<Cell<EchoMode>>,
+}
+
+impl RenderOnce for PasswordEyeButton {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let icon = DtkIcon::from_theme(self.echo.get().icon_name());
+        let echo = self.echo.clone();
+        let state = self.state.clone();
+        SuggestSideButton::new(self.id, icon).on_click(move |_, window, cx| {
+            // dpasswordedit.cpp _q_toggleEchoMode：切 echo mode + 换图标
+            let next = echo.get().toggled();
+            echo.set(next);
+            state.update(cx, |s, cx| s.set_masked(next.is_masked(), window, cx));
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 六种输入控件构造（gpui-kit 内核 + DTK 规格/装饰）
+// ---------------------------------------------------------------------------
+
+/// `DLineEdit`：DTK 单行输入（高 24/36，圆角/配色走 DTK 主题映射）。
+pub fn line_edit(state: &Entity<InputState>, cx: &App) -> Input {
+    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    Input::new(state).h(px(h as f32))
+}
+
+/// 新建显隐状态句柄（初始密文）。调用方持有（Gallery 等保留实体）。
+pub fn new_echo() -> Rc<Cell<EchoMode>> {
+    Rc::new(Cell::new(EchoMode::Password))
+}
+
+/// 把句柄同步进输入内核（初始化时调用一次；`echo.toggled()` 后需再次同步）。
+pub fn sync_password_masked(
+    state: &Entity<InputState>,
+    echo: &Rc<Cell<EchoMode>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let masked = echo.get().is_masked();
+    state.update(cx, |s, cx| s.set_masked(masked, window, cx));
+}
+
+/// `DPasswordEdit`：密文输入 + suggest 眼钮（点击切换密文/明文）。
+///
+/// `echo` 句柄由调用方持有；眼钮每帧从句柄读状态换图标（回应式）。
+pub fn password_edit(
+    state: &Entity<InputState>,
+    echo: &Rc<Cell<EchoMode>>,
+    cx: &App,
+) -> Input {
+    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    Input::new(state)
+        .h(px(h as f32))
+        .suffix(PasswordEyeButton {
+            id: ElementId::named_usize("dtk-password-eye", 0),
+            state: state.clone(),
+            echo: echo.clone(),
+        })
+}
+
+/// `DSearchEdit`：搜索输入——search 前缀图标 + 可清除。
+pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
+    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    Input::new(state)
+        .h(px(h as f32))
+        .cleanable(true)
+        .prefix(
+            div()
+                .flex()
+                .items_center()
+                .px(px(SEARCH_ICON_EDITING_X as f32))
+                .child(DtkIcon::from_theme(ICON_SEARCH).size(px(16.0))),
+        )
+}
+
+/// `DFileChooserEdit`：路径输入 + suggest 目录钮。
+///
+/// `on_choose` 在点击目录钮时触发（真实文件对话框由应用层打开）。
+pub fn file_chooser_edit(
+    id: impl Into<ElementId>,
+    state: &Entity<InputState>,
+    cx: &App,
+    on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Input {
+    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    let btn = SuggestSideButton::new(child_id(&id.into(), "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
+        .on_click(on_choose);
+    Input::new(state).h(px(h as f32)).suffix(btn)
+}
+
+/// `DSpinBox`：数字输入 + 上下步进（dspinbox.cpp：内部即 DLineEdit + 步进钮）。
+pub fn spin_box(state: &Entity<InputState>, cx: &App) -> NumberInput {
+    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    NumberInput::new(state).stepper(true).h(px(h as f32))
+}
+
+/// `DTextEdit`：多行文本（DTK 高度交给调用方布局，auto-grow 由 Textarea 承担）。
+pub fn text_edit(state: &Entity<TextareaState>) -> Textarea {
+    Textarea::new(state)
+}
+
+// ---------------------------------------------------------------------------
+// 测试：几何真值 / echo 状态机 / spin 语义 / 对话框模式
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_edit_height_matches_pixel_metric() {
+        // PM_ButtonMinimizedSize：紧凑 24 / 普通 36
+        assert_eq!(line_edit_height_for(SizeMode::Compact), 24.0);
+        assert_eq!(line_edit_height_for(SizeMode::Normal), 36.0);
+    }
+
+    #[test]
+    fn side_button_width_matches_dlineedit_p() {
+        // dlineedit_p.h defaultButtonWidth = DSizeModeHelper::element(28, 40)
+        assert_eq!(side_button_width_for(SizeMode::Compact), 28.0);
+        assert_eq!(side_button_width_for(SizeMode::Normal), 40.0);
+    }
+
+    #[test]
+    fn echo_mode_toggle_machine() {
+        // dpasswordedit：初始密文，点击切换
+        let m = EchoMode::default();
+        assert_eq!(m, EchoMode::Password);
+        assert!(m.is_masked());
+        assert_eq!(m.icon_name(), ICON_PASSWORD_SHOW);
+        let m = m.toggled();
+        assert_eq!(m, EchoMode::Normal);
+        assert!(!m.is_masked());
+        assert_eq!(m.icon_name(), ICON_PASSWORD_HIDE);
+        let m = m.toggled();
+        assert_eq!(m, EchoMode::Password);
+    }
+
+    #[test]
+    fn search_icon_editing_x() {
+        // dsearchedit.cpp：编辑态图标动画终点 x=10
+        assert_eq!(SEARCH_ICON_EDITING_X, 10.0);
+    }
+
+    #[test]
+    fn spin_box_set_value_clamps() {
+        let mut sb = SpinBoxLogic::new().with_range(0, 10);
+        sb.set_value(5);
+        assert_eq!(sb.value, 5);
+        sb.set_value(-3);
+        assert_eq!(sb.value, 0);
+        sb.set_value(99);
+        assert_eq!(sb.value, 10);
+    }
+
+    #[test]
+    fn spin_box_step_no_wrap() {
+        // QSpinBox::stepBy 到边界截停，不回绕
+        let mut sb = SpinBoxLogic::new().with_range(0, 10).with_step(3);
+        sb.set_value(9);
+        sb.step_by(1);
+        assert_eq!(sb.value, 10);
+        sb.step_by(1);
+        assert_eq!(sb.value, 10);
+        sb.set_value(1);
+        sb.step_by(-1);
+        assert_eq!(sb.value, 0);
+        sb.step_by(-5);
+        assert_eq!(sb.value, 0);
+        // 步长下限保护
+        let sb = SpinBoxLogic::new().with_step(0);
+        assert_eq!(sb.step, 1);
+    }
+
+    #[test]
+    fn spin_box_default_and_parse() {
+        // Qt QSpinBox 默认 [0, 99] 步长 1
+        let sb = SpinBoxLogic::default();
+        assert_eq!((sb.min, sb.max, sb.step), (0, 99, 1));
+        let mut sb = SpinBoxLogic::new().with_range(10, 20);
+        assert_eq!(sb.parse_text(" 15 "), Some(15));
+        assert_eq!(sb.parse_text("5"), Some(10)); // 解析即截断
+        assert_eq!(sb.parse_text("abc"), None);
+    }
+
+    #[test]
+    fn spin_box_range_normalizes_initial_value() {
+        let sb = SpinBoxLogic { value: 50, min: 0, max: 99, step: 1 }.with_range(0, 10);
+        assert_eq!(sb.value, 10);
+    }
+
+    #[test]
+    fn file_dialog_modes() {
+        // DFileChooserEdit 三种对话框
+        assert_eq!(FileDialogMode::default(), FileDialogMode::OpenFile);
+        assert_ne!(FileDialogMode::OpenFile, FileDialogMode::SaveFile);
+        assert_ne!(FileDialogMode::SaveFile, FileDialogMode::Directory);
+        assert!(!FileDialogMode::Directory.title().is_empty());
+    }
+
+    #[test]
+    fn icon_names_resolve_via_theme_chain() {
+        // 眼钮/搜索/目录图标在本机 bloom（含继承链）可解析
+        for name in [
+            ICON_PASSWORD_SHOW,
+            ICON_PASSWORD_HIDE,
+            ICON_SEARCH,
+            ICON_FOLDER_OPEN,
+        ] {
+            let found = icons::lookup::find_xdg_icon(name, "bloom", 16)
+                .or_else(|| icons::lookup::find_xdg_icon(name, "bloom-dark", 16));
+            assert!(found.is_some(), "icon {name} 未解析");
+        }
+    }
+}

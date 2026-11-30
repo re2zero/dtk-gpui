@@ -24,10 +24,10 @@
 - [ ] M4 反馈与特效 —— 验收：gallery ToolTip/Dialog/Window 页对照通过
 - [ ] M5 应用层与收尾 —— 验收：16 页全回归对照通过 + README/使用文档
 ## 当前焦点
-- 当前里程碑：M1
-- 下一步精确动作：`python3 relay.py next-task` → 认领 T5（DCI 容器解析器：magic `"DCI"`3B+0、version 1B、fileCount 3B LE、72B 节点=type1+name63+size8 LE、symlink data=路径、目录内按名排序；对照 `~/work/repo/dde/dtkcore/src/dci/ddcifile.cpp`；用系统 `/usr/share/dsg/icons/bloom/*.dci` 做单测）。
-- M0 已完成（T1–T4）：workspace 骨架 / theme 颜色系统（17 单测）/ oracle.sh / gallery 壳浅深切换均实测通过。
-- 任务账本：plan.json T1–T29；M1 内 T5→T6→T7→T8→T9 为串行链。
+- 当前里程碑：M2（P0 基础控件）
+- 下一步精确动作：`python3 relay.py next-task` → 认领 T10（按钮族：DPushButton/DSuggestButton/DWarningButton/DIconButton/DToolButton/DButtonBox/DFloatingButton/DCommandLinkButton；hover/press 特征色用 theme::adjust_lightness/blend_color 复刻 generatedBrush：Button hover L±10（light -10 → #E5E5E5→#CECECE），press adjust(L-20,B+20)+blend highlight α0.1；对照 `.reference/dtkwidget/src/widgets/dstyle.cpp` generatedBrush 与 dbuttonbox.cpp 滑块动画）。
+- M0/M1 已完成（T1–T9）：workspace / theme 颜色系统 / oracle 管线 / gallery 壳+浅深切换 / DCI 容器+布局匹配+渲染+查找链 / 图标矩阵页；icons+theme 合计 33 单测全部通过；DCI 图标与 XDG SVG 均实测渲染。
+- 任务账本：plan.json T1–T29；M2 内 T10–T14 互不重叠可并行（lanes），均依赖 T2/T4（已完成）。
 
 ## 关键规格速查（实现时直接对照，勿重新调查）
 
