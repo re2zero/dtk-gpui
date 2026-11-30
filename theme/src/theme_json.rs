@@ -37,6 +37,12 @@ fn primary_press(highlight: DtkColor) -> DtkColor {
     adjust_lightness(highlight, -20)
 }
 
+/// 聚焦描边（T38 探针实测：PE_PanelLineEdit 聚焦 = 2px adjustColor(Highlight, −10L)，
+/// light (22,98,212)、dark (2,70,180)；内容不位移由常驻隐形边框实现）。
+fn focus_border(highlight: DtkColor) -> DtkColor {
+    adjust_lightness(highlight, -10)
+}
+
 /// 生成 DTK 主题的 gpui-kit `ThemeConfig` JSON。
 ///
 /// `radius` 取 `PM_FrameRadius`：紧凑 6 / 普通 8（dstyle.cpp:1659），
@@ -71,7 +77,10 @@ pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
             "popover.background": hex(p.base()),
             "input.background": hex(p.base()),
             "input.foreground": hex(p.text()),
-            "input.border": hex(p.frame_shadow_border()),
+            // T38：Qt 未聚焦 LineEdit 无描边（Button 填充即边框色，隐形常驻保内容不位移）
+            "input.border": hex(p.button()),
+            // 聚焦描边 = adjustColor(Highlight, −10L)（gpui-component ring/focus 染边）
+            "ring": hex(focus_border(p.highlight())),
             "link": hex(p.q(crate::palette::ColorGroup::Normal, crate::palette::Role::Link)),
             // 主按钮（Highlight）
             "primary": hex(p.highlight()),
@@ -133,7 +142,7 @@ mod tests {
         let v: serde_json::Value =
             serde_json::from_str(&config_json(ColorType::Light, SizeMode::Normal)).unwrap();
         assert_eq!(v["colors"]["background"], "#F8F8F8");
-        assert_eq!(v["colors"]["primary"], "#0081FF");
+        assert_eq!(v["colors"]["primary"], "#1F6EE7"); // T37 accent 覆盖
         assert_eq!(v["colors"]["foreground"], "#000000B2");
         assert_eq!(v["colors"]["danger"], "#FF5736");
         assert_eq!(v["window.radius"], 18);

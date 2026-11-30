@@ -1,28 +1,47 @@
-//! DImageViewer（T18）——QGraphicsView 图片浏览控件的 GPUI 移植。
+//! DImageViewer（T18/T47）——QGraphicsView 图片浏览控件的 GPUI 移植。
 //!
-//! 真值来源：`dtkwidget/src/widgets/dimageviewer.cpp` + 本机 DTK 6.7 oracle
-//! 实测（collections ImageViewer 页：550×350 视口、图片 fitToWidget、
-//! Base 色视口底）。
+//! 真值来源：`dtkwidget/src/widgets/dimageviewer.cpp` +
+//! `private/dimagevieweritems.cpp` + 本机 DTK 6.7 oracle 实测（探针
+//! `tools/probe/t47_imageviewer.cpp`：collections 页同构布局，550×350 视口、
+//! Base 色视口底；golden 视口区域与探针 grab 逐像素 0 差）。
+//!
+//! 渲染（T47 校准）：**Qt 的采样是最近邻**——`DGraphicsPixmapItem::paint`
+//! 在 `transform.m11() < 1` 时用 `QPixmap::transformed(ts, FastTransformation)`
+//! 把整图预缩放到设备像素尺寸（`transformationMode()` 默认 Fast），再
+//! 1:1 绘制；scale ≥ 1 与旋转态由 painter 变换直接最近邻采样。实测拟合
+//! （`view-fit` 550×318 @(0,15)）：最近邻 mean|Δ|0.14、双线性 2.8–5.5，
+//! GPU 双线性/无 mipmap 的原实现 5.5（10.9% 超阈）→ 本实现改为
+//! **CPU 最近邻预缩放**（采样相位 `floor((dst+0.5)*src/dst)`，与 Qt
+//! `QPixmap::transformed` 逐像素一致），按目标设备像素尺寸缓存。
+//!
+//! 几何（T47）：QGraphicsView 的居中/滚动平移落在整数设备像素上
+//! （`centerOn` → 整数 scrollbar → `updateScroll` 里 `qint64(-indent)` 截断），
+//! 故显示原点按设备像素**截断**（550×350 fit：理想 y=15.79 → Qt 实测 15）。
 //!
 //! 行为规格：
-//! - **autoFitImage**：图片（按旋转后尺寸）`width >= viewport_w || height >
-//!   viewport_h` 时 fitToWidget，否则 1:1（宽度用 `>=`、高度用 `>` 是 C++
-//!   原样怪癖，`auto_fit_is_widget` 保留）。
-//! - **fitToWidget**：scale = min(vw/iw, vh/ih)，复位平移。
-//! - **fitNormalSize**：scale = 1。
+//! - **autoFitImage**：图片（原始 contentImage，按旋转后尺寸；裁剪后仍用
+//!   原始尺寸——C++ 怪癖）`width >= viewport_w || height > viewport_h`
+//!   时 fitToWidget，否则 1:1（宽度用 `>=`、高度用 `>` 是 C++ 原样怪癖，
+//!   `auto_fit_is_widget` 保留）；fit 缩放按**当前内容**（裁剪后）尺寸算。
+//! - **fitToWidget**：scale = min(vw/iw, vh/ih)，复位平移——但目标缩放与
+//!   当前相等时（qFuzzyCompare）只改 fitFlag、**不复位平移**（C++ 早退怪癖）。
+//! - **fitNormalSize**：scale = 1（同样的早退怪癖）。
 //! - **scale 限幅** [0.02, 20]（MIN_SCALE_FACTOR / MAX_SCALE_FACTOR）。
 //! - **滚轮缩放**：factor = 1.2^(angleDelta/240)（QWheelEvent angleDelta，
 //!   一格 120 → 1.2^0.5≈1.095），锚点 = 鼠标下的图像点保持不动
 //!   （scaleAtPoint：mapToScene→scaleImage→反算 centerOn）。gpui 无
-//!   ScrollDelta 角度，Pixels 按 1px=1 角度、Lines 按 1 行=120 角度换算。
+//!   ScrollDelta 角度：X11 一格 = Lines(3)（gpui-fast-linux SCROLL_LINES=3），
+//!   1 行 = 120/3 角度；Pixels 按 1px=1 角度换算。
 //! - **拖动平移**：ScrollHandDrag，图片大于视口时可拖，平移量按视口边界
 //!   clamp（QGraphicsView 场景滚动等价）。
 //! - **旋转**：±90°（rotateClockwise/rotateCounterclockwise，mod 360），旋转后
-//!   重新 autoFit；90/270 交换宽高。
+//!   重新 autoFit（判定用原始尺寸、缩放用旋转后尺寸）；90/270 交换宽高。
 //! - **裁剪**：beginCropImage 进入裁剪态（拖出裁剪框），endCropImage 应用
-//!   裁剪并复位旋转；resetCropImage 恢复原图。C++ 的裁剪矩形保存在
-//!   proxyItem 未旋转坐标系，本基础版直接按当前显示方向裁剪（视觉结果
-//!   一致，提交后旋转角归 0；DTK 裁剪手柄/比例锁定不复刻）。
+//!   裁剪并复位旋转；**endCrop 后保持当前缩放**（C++ 不调 autoFitImage），
+//!   resetCropImage 恢复原图（保留旋转；示例的「复位」= resetRotateAngle +
+//!   resetCropImage）。C++ 的裁剪矩形保存在 proxyItem 未旋转坐标系，本基础
+//!   版按当前显示方向裁剪（视觉结果一致，提交后旋转角归 0；DTK 裁剪手柄/
+//!   比例锁定不复刻）。
 //! - **视口背景**：Base（QAbstractScrollArea viewport 角色），图片缺省居中。
 //!
 //! 未实现：触摸捏合手势、双指旋转动画、SVG/动图内容项（上游用
@@ -53,6 +72,10 @@ pub const WHEEL_ZOOM_BASE: f64 = 1.2;
 pub const WHEEL_ANGLE_DIVISOR: f64 = 240.0;
 /// QWheelEvent 一格的角度增量。
 pub const WHEEL_ANGLE_PER_NOTCH: f64 = 120.0;
+/// gpui X11 后端一格滚轮 = `ScrollDelta::Lines(3)`（gpui-fast-linux
+/// `SCROLL_LINES = 3.0`）→ 1 行对应的角度 = 120/3（T47 实测：按 120/行
+/// 会把滚轮缩放放大 3 倍，两格 1.2^3 而非 1.2^1）。
+pub const WHEEL_ANGLE_PER_LINE: f64 = WHEEL_ANGLE_PER_NOTCH / 3.0;
 /// collections 示例中的 DImageViewer 视口尺寸。
 pub const VIEWER_DEFAULT_WIDTH: f64 = 550.0;
 /// collections 示例中的 DImageViewer 视口尺寸。
@@ -198,7 +221,101 @@ pub fn wheel_zoom_factor(angle_delta: f64) -> f64 {
     WHEEL_ZOOM_BASE.powf(angle_delta / WHEEL_ANGLE_DIVISOR)
 }
 
+/// gpui ScrollDelta::Lines → QWheelEvent angleDelta（1 行 = 40°）。
+pub fn lines_to_angle(lines: f64) -> f64 {
+    lines * WHEEL_ANGLE_PER_LINE
+}
+
+/// 显示原点吸附到**整数逻辑像素**（QGraphicsView 的 scrollbar 平移是 int）。
+/// 两条路径（t47 探针实测）：
+/// - 图片在该轴大于视口（滚动路径）：`centerOn` → `qRound`（fit→0.5789 时
+///   理想 -79.8 → Qt dx=-80）；
+/// - 图片放得下（居中路径）：`leftIndent = view/2(整数除) - (0+img)/2`，
+///   再 `qint64(-indent)` 截断 = `floor(indent)`（fit 550×350：15.79→15；
+///   551×351 的 15.5→15）。尺寸不吸附。
+pub fn snap_origin(rect: ImageRect, view_w: f64, view_h: f64) -> ImageRect {
+    let snap = |v: f64, view: f64, img: f64| {
+        if img > view {
+            v.round()
+        } else {
+            ((view as i64 / 2) as f64 - img / 2.0).floor()
+        }
+    };
+    ImageRect {
+        x: snap(rect.x, view_w, rect.w),
+        y: snap(rect.y, view_h, rect.h),
+        w: rect.w,
+        h: rect.h,
+    }
+}
+
+/// 最近邻预缩放（T47）：Qt `DGraphicsPixmapItem` 的下采样走
+/// `QPixmap::transformed(ts, FastTransformation)`（最近邻，缓存按 m11），
+/// 上采样/旋转走 painter 变换的最近邻采样——两者等价于「按目标设备像素
+/// 尺寸做一次最近邻重采样」。
+///
+/// 采样下标按 Qt raster `fetchTransformed_fetcher` 的定点公式（探针对
+/// `QPixmap::transformed` 逐像素反解，12870 个唯一样本全部命中）：
+/// `fdx = (int)(inv * 65536)`、`fx0 = (int)(inv * 0.5 * 65536)`、
+/// `sx = (fx0 + x*fdx) >> 16`（inv = src/dst）。定点截断会让个别列比
+/// 「floor((x+0.5)*inv)」左偏 1（fit 550/1140：0.3% 像素），必须照抄。
+pub fn resize_nearest(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let (sw, sh) = img.dimensions();
+    let (w, h) = (w.max(1), h.max(1));
+    if sw == w && sh == h {
+        return img.clone();
+    }
+    let inv_x = sw as f64 / w as f64;
+    let inv_y = sh as f64 / h as f64;
+    // Qt 的 (int) 转换 = 朝零截断。
+    let fdx = (inv_x * 65536.0) as i64;
+    let fdy = (inv_y * 65536.0) as i64;
+    let fx0 = (inv_x * 0.5 * 65536.0) as i64;
+    let fy0 = (inv_y * 0.5 * 65536.0) as i64;
+    let max_x = i64::from(sw.saturating_sub(1));
+    let max_y = i64::from(sh.saturating_sub(1));
+    let mut out = RgbaImage::new(w, h);
+    for y in 0..h {
+        let sy = ((fy0 + i64::from(y) * fdy) >> 16).clamp(0, max_y) as u32;
+        for x in 0..w {
+            let sx = ((fx0 + i64::from(x) * fdx) >> 16).clamp(0, max_x) as u32;
+            out.put_pixel(x, y, *img.get_pixel(sx, sy));
+        }
+    }
+    out
+}
+
 /// 以视口内锚点缩放后的平移量：保持锚点下的图像点不动（scaleAtPoint）。
+/// `rect` 是缩放前的显示矩形——Qt 的 mapToScene 走整数平移的 viewport
+/// 变换，调用方应传 `image_rect()`（已按设备像素截断）而不是未吸附值。
+#[allow(clippy::too_many_arguments)]
+pub fn zoom_pan_from_rect(
+    anchor: (f64, f64),
+    rect: ImageRect,
+    image_w: f64,
+    image_h: f64,
+    view_w: f64,
+    view_h: f64,
+    scale_old: f64,
+    scale_new: f64,
+) -> (f64, f64) {
+    if scale_old <= 0.0 || scale_new <= 0.0 {
+        return (0.0, 0.0);
+    }
+    // 锚点下的图像坐标（未限幅，允许在图片外）。
+    let p = (
+        (anchor.0 - rect.x) / scale_old,
+        (anchor.1 - rect.y) / scale_old,
+    );
+    let (dw, dh) = (image_w * scale_new, image_h * scale_new);
+    let new_pan = (
+        anchor.0 - p.0 * scale_new - (view_w - dw) / 2.0,
+        anchor.1 - p.1 * scale_new - (view_h - dh) / 2.0,
+    );
+    clamp_pan(new_pan, image_w, image_h, view_w, view_h, scale_new)
+}
+
+/// 便利入口：传居中平移（内部换算未吸附显示矩形，保留给单测/外部调用）。
 #[allow(clippy::too_many_arguments)]
 pub fn zoom_pan(
     anchor: (f64, f64),
@@ -214,17 +331,9 @@ pub fn zoom_pan(
         return pan;
     }
     let rect = display_rect(image_w, image_h, view_w, view_h, scale_old, pan);
-    // 锚点下的图像坐标（未限幅，允许在图片外）。
-    let p = (
-        (anchor.0 - rect.x) / scale_old,
-        (anchor.1 - rect.y) / scale_old,
-    );
-    let (dw, dh) = (image_w * scale_new, image_h * scale_new);
-    let new_pan = (
-        anchor.0 - p.0 * scale_new - (view_w - dw) / 2.0,
-        anchor.1 - p.1 * scale_new - (view_h - dh) / 2.0,
-    );
-    clamp_pan(new_pan, image_w, image_h, view_w, view_h, scale_new)
+    zoom_pan_from_rect(
+        anchor, rect, image_w, image_h, view_w, view_h, scale_old, scale_new,
+    )
 }
 
 /// 拖拽两点得到规范化裁剪矩形。
@@ -279,11 +388,22 @@ pub struct ImageViewerState {
     crop: Option<ImageRect>,
     crop_start: Option<(f64, f64)>,
     pan_drag: Option<(f64, f64)>,
-    /// 视口尺寸/窗口原点（prepaint 写入；事件坐标换算用）。
+    /// 视口尺寸/窗口原点/设备缩放（prepaint 写入；事件坐标换算与绘制用）。
     viewport: (f64, f64),
     origin: (f64, f64),
-    /// 旋转后的 GPUI 图像缓存。
-    render: Option<Arc<RenderImage>>,
+    dpr: f64,
+    /// 旋转后的原始分辨率缓存（rotation, image）。
+    rotated: Option<(i32, RgbaImage)>,
+    /// 最近邻预缩放缓存（按设备像素尺寸 + 旋转）。
+    scaled: Option<ScaledFrame>,
+}
+
+/// 预缩放帧缓存（T47）。
+struct ScaledFrame {
+    w: u32,
+    h: u32,
+    rotation: i32,
+    image: Arc<RenderImage>,
 }
 
 impl Default for ImageViewerState {
@@ -301,7 +421,9 @@ impl Default for ImageViewerState {
             pan_drag: None,
             viewport: (0.0, 0.0),
             origin: (0.0, 0.0),
-            render: None,
+            dpr: 1.0,
+            rotated: None,
+            scaled: None,
         }
     }
 }
@@ -352,7 +474,16 @@ impl ImageViewerState {
     }
 
     pub fn render_image(&self) -> Option<Arc<RenderImage>> {
-        self.render.clone()
+        self.scaled.as_ref().map(|s| s.image.clone())
+    }
+
+    /// 原始（未裁剪）图片按当前旋转后的尺寸——C++ `autoFitImage` 用
+    /// `contentImage`（setImage 时的原图）判定 fit，裁剪不清它。
+    fn original_dims_rotated(&self) -> Option<(f64, f64)> {
+        self.original.as_ref().map(|o| {
+            let (w, h) = o.dimensions();
+            rotated_dims(f64::from(w), f64::from(h), self.rotation)
+        })
     }
 
     /// 当前内容（旋转后）尺寸。
@@ -371,10 +502,16 @@ impl ImageViewerState {
         self.viewport
     }
 
+    /// 设备像素比（prepaint 写入；默认 1.0）。
+    pub fn dpr(&self) -> f64 {
+        self.dpr
+    }
+
     /// 组件 prepaint 调用的几何记录入口。
-    pub fn set_bounds(&mut self, origin: (f64, f64), viewport: (f64, f64)) {
+    pub fn set_bounds(&mut self, origin: (f64, f64), viewport: (f64, f64), dpr: f64) {
         self.origin = origin;
         self.viewport = viewport;
+        self.dpr = if dpr > 0.0 { dpr } else { 1.0 };
     }
 
     /// 显式视口尺寸（测试/无 prepaint 场景）。
@@ -382,36 +519,126 @@ impl ImageViewerState {
         self.viewport = (w, h);
     }
 
-    /// 当前生效缩放。
-    pub fn scale_factor(&self) -> f64 {
-        let (iw, ih) = self.content_size();
-        effective_scale(self.fit, self.scale, iw, ih, self.viewport.0, self.viewport.1)
+    /// 视口尺寸 + 设备像素比（render 每帧同步；prepaint 的 set_bounds 更精确）。
+    pub fn set_viewport_dpr(&mut self, viewport: (f64, f64), dpr: f64) {
+        self.viewport = viewport;
+        self.dpr = if dpr > 0.0 { dpr } else { 1.0 };
     }
 
-    /// 当前显示矩形（视口坐标）。
+    /// 当前生效缩放。Auto 的 fit 判定用**原始**尺寸（C++ contentImage），
+    /// fit 值用当前内容尺寸（裁剪后 sceneRect）。
+    pub fn scale_factor(&self) -> f64 {
+        let (vw, vh) = self.viewport;
+        match self.fit {
+            FitMode::Auto => {
+                let (ow, oh) = self.original_dims_rotated().unwrap_or((0.0, 0.0));
+                if auto_fit_is_widget(ow, oh, vw, vh) {
+                    let (iw, ih) = self.content_size();
+                    fit_scale(iw, ih, vw, vh)
+                } else {
+                    1.0
+                }
+            }
+            other => {
+                let (iw, ih) = self.content_size();
+                effective_scale(other, self.scale, iw, ih, vw, vh)
+            }
+        }
+    }
+
+    /// 当前显示矩形（视口坐标，原点吸附到整数逻辑像素——Qt 整数平移）。
     pub fn image_rect(&self) -> ImageRect {
         let (iw, ih) = self.content_size();
         let s = self.scale_factor();
         let pan = clamp_pan(self.pan, iw, ih, self.viewport.0, self.viewport.1, s);
-        display_rect(iw, ih, self.viewport.0, self.viewport.1, s, pan)
+        snap_origin(
+            display_rect(iw, ih, self.viewport.0, self.viewport.1, s, pan),
+            self.viewport.0,
+            self.viewport.1,
+        )
     }
 
-    /// fitToWidget。
+    /// 绘制用设备像素尺寸（round(显示尺寸 × dpr)；Qt 预缩放 pixmap 尺寸）。
+    pub fn device_size(&self) -> (u32, u32) {
+        let r = self.image_rect();
+        (
+            (r.w * self.dpr).round().max(1.0) as u32,
+            (r.h * self.dpr).round().max(1.0) as u32,
+        )
+    }
+
+    /// 确保预缩放帧缓存就绪（按设备像素尺寸 + 旋转），返回可绘制的图。
+    pub fn ensure_scaled_image(&mut self, dev_w: u32, dev_h: u32) -> Option<Arc<RenderImage>> {
+        let rotation = self.rotation;
+        let need_rotate = self
+            .rotated
+            .as_ref()
+            .map(|(r, _)| *r != rotation)
+            .unwrap_or(true);
+        if need_rotate {
+            let content = self.content.as_ref()?;
+            self.rotated = Some((rotation, rotate_image(content, rotation)));
+            self.scaled = None;
+        }
+        if let Some(scaled) = self.scaled.as_ref()
+            && scaled.w == dev_w.max(1)
+            && scaled.h == dev_h.max(1)
+            && scaled.rotation == rotation
+        {
+            return Some(scaled.image.clone());
+        }
+        let resized = {
+            let src = &self.rotated.as_ref()?.1;
+            resize_nearest(src, dev_w.max(1), dev_h.max(1))
+        };
+        let frame = icons::render::to_gpui_frame(image::Frame::new(resized));
+        let image = Arc::new(RenderImage::new(vec![frame]));
+        self.scaled = Some(ScaledFrame {
+            w: dev_w.max(1),
+            h: dev_h.max(1),
+            rotation,
+            image: image.clone(),
+        });
+        Some(image)
+    }
+
+    /// qFuzzyCompare 的近似判等（Qt 用相对 epsilon；这里取 1e-12 足够）。
+    fn fuzzy_eq(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
+    }
+
+    /// fitToWidget：目标缩放与当前相等时只改 fitFlag、不复位平移（C++ 早退）。
     pub fn fit_to_widget(&mut self) {
+        let (iw, ih) = self.content_size();
+        let target = fit_scale(iw, ih, self.viewport.0, self.viewport.1);
+        let current = self.scale_factor();
         self.fit = FitMode::FitWidget;
-        self.pan = (0.0, 0.0);
+        if !Self::fuzzy_eq(target, current) {
+            self.pan = (0.0, 0.0);
+        }
     }
 
-    /// fitNormalSize。
+    /// fitNormalSize（同样的早退怪癖）。
     pub fn fit_normal_size(&mut self) {
+        let current = self.scale_factor();
         self.fit = FitMode::NormalSize;
-        self.pan = (0.0, 0.0);
+        if !Self::fuzzy_eq(1.0, current) {
+            self.pan = (0.0, 0.0);
+        }
     }
 
-    /// autoFitImage。
+    /// autoFitImage：判定用原始尺寸（旋转后），fit 缩放用当前内容尺寸；
+    /// 两个分支都按 fitToWidget/fitNormalSize 的早退语义复位平移。
     pub fn auto_fit_image(&mut self) {
-        self.fit = FitMode::Auto;
-        self.pan = (0.0, 0.0);
+        let (ow, oh) = match self.original_dims_rotated() {
+            Some(d) => d,
+            None => return,
+        };
+        if auto_fit_is_widget(ow, oh, self.viewport.0, self.viewport.1) {
+            self.fit_to_widget();
+        } else {
+            self.fit_normal_size();
+        }
     }
 
     /// rotateClockwise。
@@ -429,10 +656,11 @@ impl ImageViewerState {
             return;
         }
         self.rotation = next_rotation(self.rotation, clockwise);
-        self.fit = FitMode::Auto;
-        self.pan = (0.0, 0.0);
         self.crop = None;
         self.crop_start = None;
+        // C++ rotateClockwise：updateItemAndSceneRect → autoFitImage（判定用
+        // 原始尺寸、缩放用旋转后尺寸；目标缩放与当前相等时不复位平移）。
+        self.auto_fit_image();
         self.rebuild();
     }
 
@@ -440,9 +668,8 @@ impl ImageViewerState {
     pub fn reset_rotate(&mut self) {
         if self.rotation != 0 {
             self.rotation = 0;
-            self.fit = FitMode::Auto;
-            self.pan = (0.0, 0.0);
             self.crop = None;
+            self.auto_fit_image();
             self.rebuild();
         }
     }
@@ -459,8 +686,10 @@ impl ImageViewerState {
         if (next - old).abs() < f64::EPSILON {
             return;
         }
-        let pan = clamp_pan(self.pan, iw, ih, vw, vh, old);
-        self.pan = zoom_pan(anchor, pan, iw, ih, vw, vh, old, next);
+        // 用**已吸附**的显示矩形（Qt mapToScene 的整数平移）；否则居中态的
+        // 亚像素 y（fit 15.79 vs Qt 15）会让逐次滚轮的锚点漂移累积。
+        let rect = self.image_rect();
+        self.pan = zoom_pan_from_rect(anchor, rect, iw, ih, vw, vh, old, next);
         self.scale = next;
         self.fit = FitMode::Unfit;
     }
@@ -475,6 +704,7 @@ impl ImageViewerState {
     }
 
     /// endCropImage：把裁剪框应用到当前显示方向的内容并复位旋转。
+    /// **保持当前缩放**（C++ endCropImage 不调 autoFitImage，只改 proxy rect）。
     pub fn end_crop(&mut self) {
         if !self.crop_mode {
             return;
@@ -487,6 +717,7 @@ impl ImageViewerState {
             self.crop_mode = false;
             return;
         };
+        let keep_scale = self.scale_factor();
         let rotated = rotate_image(content, self.rotation);
         let (w, h) = rotated.dimensions();
         if let Some((x, y, cw, ch)) = crop_pixels(rect, w, h) {
@@ -497,28 +728,29 @@ impl ImageViewerState {
         self.crop = None;
         self.crop_start = None;
         self.crop_mode = false;
-        self.fit = FitMode::Auto;
+        self.fit = FitMode::Unfit;
+        self.scale = keep_scale;
         self.pan = (0.0, 0.0);
         self.rebuild();
     }
 
-    /// resetCropImage：恢复原图（含裁剪前旋转角归零）。
+    /// resetCropImage：恢复原图（**保留旋转**；示例的「复位」再调
+    /// resetRotateAngle 把旋转归零）。
     pub fn reset_crop(&mut self) {
         let Some(original) = self.original.clone() else {
             return;
         };
         self.content = Some(original);
-        self.rotation = 0;
         self.crop = None;
         self.crop_start = None;
         self.crop_mode = false;
-        self.fit = FitMode::Auto;
-        self.pan = (0.0, 0.0);
+        self.auto_fit_image();
         self.rebuild();
     }
 
-    /// 复位按钮（resetRotateAngle + resetCropImage）。
+    /// 复位按钮（resetRotateAngle + resetCropImage，与 collections 示例同序）。
     pub fn reset_all(&mut self) {
+        self.reset_rotate();
         self.reset_crop();
     }
 
@@ -572,13 +804,8 @@ impl ImageViewerState {
     }
 
     fn rebuild(&mut self) {
-        let Some(content) = self.content.as_ref() else {
-            self.render = None;
-            return;
-        };
-        let rotated = rotate_image(content, self.rotation);
-        let frame = icons::render::to_gpui_frame(image::Frame::new(rotated));
-        self.render = Some(Arc::new(RenderImage::new(vec![frame])));
+        self.rotated = None;
+        self.scaled = None;
     }
 }
 
@@ -632,24 +859,30 @@ impl ImageViewer {
 }
 
 impl RenderOnce for ImageViewer {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
         let id = self.id.clone();
         let state = self.state.clone();
         let (vw, vh) = (self.width, self.height);
+        let dpr = f64::from(window.scale_factor()).max(1.0);
+
+        // 视口/DPR 每帧同步（绘制与事件换算共用；prepaint 另有精确 bounds 写入）。
+        state.update(cx, |s, _| s.set_viewport_dpr((vw, vh), dpr));
 
         let snapshot = state.read(cx);
-        let render = snapshot.render_image();
-        let (iw, ih) = snapshot.content_size();
-        let scale = effective_scale(snapshot.fit, snapshot.scale, iw, ih, vw, vh);
-        let pan = clamp_pan(snapshot.pan, iw, ih, vw, vh, scale);
-        let rect = display_rect(iw, ih, vw, vh, scale, pan);
+        let scale = snapshot.scale_factor();
+        let rect = snapshot.image_rect();
+        let (dev_w, dev_h) = snapshot.device_size();
         let crop = snapshot.crop;
         let crop_mode = snapshot.crop_mode;
         let has_image = snapshot.has_image();
         let can_pan = snapshot.can_pan();
         let rotation = snapshot.rotation;
         drop(snapshot);
+        // 最近邻预缩放（按设备像素尺寸 + 旋转缓存）——Qt 同款采样。
+        let render = state.update(cx, |s, _| s.ensure_scaled_image(dev_w, dev_h));
+        let draw_w = f64::from(dev_w) / dpr;
+        let draw_h = f64::from(dev_h) / dpr;
 
         // 裁剪框（屏幕坐标）
         let crop_screen = crop.and_then(|c| {
@@ -692,7 +925,7 @@ impl RenderOnce for ImageViewer {
                 let angle = match event.delta {
                     gpui_kit::ScrollDelta::Pixels(pt) => f64::from(pt.y),
                     gpui_kit::ScrollDelta::Lines(lines) => {
-                        f64::from(lines.y) * WHEEL_ANGLE_PER_NOTCH
+                        lines_to_angle(f64::from(lines.y))
                     }
                 };
                 if angle == 0.0 {
@@ -700,9 +933,10 @@ impl RenderOnce for ImageViewer {
                 }
                 let factor = wheel_zoom_factor(angle);
                 state_down.update(cx, |s, cx| {
+                    // Qt `scaleAtPoint(event->position().toPoint())`：锚点取整。
                     let local = (
-                        f64::from(event.position.x) - s.origin.0,
-                        f64::from(event.position.y) - s.origin.1,
+                        (f64::from(event.position.x) - s.origin.0).round(),
+                        (f64::from(event.position.y) - s.origin.1).round(),
                     );
                     s.zoom_by(factor, local);
                     cx.notify();
@@ -751,8 +985,8 @@ impl RenderOnce for ImageViewer {
                     .absolute()
                     .left(px(rect.x as f32))
                     .top(px(rect.y as f32))
-                    .w(px(rect.w.max(0.0) as f32))
-                    .h(px(rect.h.max(0.0) as f32)),
+                    .w(px(draw_w as f32))
+                    .h(px(draw_h as f32)),
             );
         }
 
@@ -788,13 +1022,14 @@ impl RenderOnce for ImageViewer {
         // 视口几何（供滚轮/鼠标坐标换算）：prepaint 写入状态。
         viewer = viewer.child(
             gpui_kit::canvas(
-                move |bounds, _window, cx| {
+                move |bounds, window, cx| {
                     let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
                     let viewport = (
                         f64::from(bounds.size.width),
                         f64::from(bounds.size.height),
                     );
-                    state_canvas_geo.update(cx, |s, _| s.set_bounds(origin, viewport));
+                    let dpr = f64::from(window.scale_factor());
+                    state_canvas_geo.update(cx, |s, _| s.set_bounds(origin, viewport, dpr));
                 },
                 |_, _, _, _| (),
             )
@@ -911,6 +1146,10 @@ mod tests {
         assert!((wheel_zoom_factor(-120.0) - 1.0 / WHEEL_ZOOM_BASE.sqrt()).abs() < 1e-9);
         assert!((wheel_zoom_factor(0.0) - 1.0).abs() < 1e-9);
         assert!((wheel_zoom_factor(240.0) - 1.2).abs() < 1e-9);
+        // T47：X11 一格滚轮 = Lines(3) = 120 角度（两格 1.2^1，不是 1.2^3）。
+        assert!((lines_to_angle(3.0) - 120.0).abs() < 1e-9);
+        assert!((wheel_zoom_factor(lines_to_angle(3.0)) - 1.0954451150103321).abs() < 1e-12);
+        assert!((wheel_zoom_factor(lines_to_angle(6.0)) - 1.2).abs() < 1e-12);
     }
 
     #[test]
@@ -964,16 +1203,21 @@ mod tests {
         assert!(s.has_image());
         assert_eq!(s.fit_mode(), FitMode::Auto);
         assert!((s.scale_factor() - 0.5).abs() < 1e-9);
+        // T47：绘制前必须显式预缩放（设备像素尺寸）。
+        let (dw, dh) = s.device_size();
+        assert_eq!((dw, dh), (550, 350));
+        assert!(s.ensure_scaled_image(dw, dh).is_some());
         assert!(s.render_image().is_some());
         // 滚轮放大 → Unfit。
         s.zoom_by(1.2, (275.0, 175.0));
         assert_eq!(s.fit_mode(), FitMode::Unfit);
-        // 旋转 → Auto 且宽高交换。
+        // 旋转 → autoFitImage（尺寸 1100×700 旋转后 700×1100 仍超视口 → FitWidget）。
         s.rotate_clockwise();
         assert_eq!(s.rotation(), 90);
         assert_eq!(s.content_size(), (700.0, 1100.0));
-        assert_eq!(s.fit_mode(), FitMode::Auto);
-        // 裁剪：拖框 → end_crop 应用 → reset_crop 恢复。
+        assert_eq!(s.fit_mode(), FitMode::FitWidget);
+        // 裁剪：拖框 → end_crop 应用并**保持当前缩放** → reset_crop 恢复。
+        let scale_before = s.scale_factor();
         s.begin_crop();
         s.mouse_down((100.0, 100.0), false);
         s.mouse_move((300.0, 250.0));
@@ -982,7 +1226,92 @@ mod tests {
         assert!(!s.crop_mode());
         assert_eq!(s.rotation(), 0);
         assert!(s.crop_rect().is_none());
+        assert_eq!(s.fit_mode(), FitMode::Unfit);
+        assert!((s.scale_factor() - scale_before).abs() < 1e-9);
         s.reset_crop();
         assert_eq!(s.content_size(), (1100.0, 700.0));
+    }
+
+    #[test]
+    fn imageviewer_nearest_resize_phase() {
+        // 2×2 → 3×3 最近邻：Qt 定点公式 inv=2/3、fdx=(int)(inv*65536)=43690、
+        // fx0=(int)(inv*0.5*65536)=21845 → 采样索引 [0,0,1]（x=1 时
+        // 65535>>16=0，定点截断让第二列左偏——照抄 Qt）。
+        let mut src = RgbaImage::new(2, 2);
+        src.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        src.put_pixel(1, 0, image::Rgba([255, 0, 0, 255]));
+        src.put_pixel(0, 1, image::Rgba([0, 255, 0, 255]));
+        src.put_pixel(1, 1, image::Rgba([0, 0, 255, 255]));
+        let out = resize_nearest(&src, 3, 3);
+        assert_eq!(out.dimensions(), (3, 3));
+        let px = |x, y| out.get_pixel(x, y).0;
+        assert_eq!(px(0, 0), [0, 0, 0, 255]);
+        assert_eq!(px(1, 0), [0, 0, 0, 255]);
+        assert_eq!(px(2, 0), [255, 0, 0, 255]);
+        assert_eq!(px(0, 2), [0, 255, 0, 255]);
+        assert_eq!(px(2, 2), [0, 0, 255, 255]);
+        // 同尺寸恒等（克隆）。
+        assert_eq!(resize_nearest(&src, 2, 2).dimensions(), (2, 2));
+    }
+
+    #[test]
+    fn imageviewer_snap_origin_matches_qt_integer_translation() {
+        // fit 550×350（1140×660 图）：理想 y=15.79 → Qt 实测 transform dy=15。
+        let r = ImageRect { x: 0.0, y: 15.79, w: 550.0, h: 318.42 };
+        let s = snap_origin(r, 550.0, 350.0);
+        assert_eq!((s.x, s.y), (0.0, 15.0));
+        // 600×340：理想 x=6.36 → 6；尺寸不吸附。
+        let s = snap_origin(ImageRect { x: 6.36, y: 0.0, w: 587.3, h: 340.0 }, 600.0, 340.0);
+        assert_eq!((s.x, s.y), (6.0, 0.0));
+        assert_eq!((s.w, s.h), (587.3, 340.0));
+        // 奇数视口 551×351：Qt 的 leftIndent = 351/2(整数除)=175 − 319/2=15.5 → 15。
+        let s = snap_origin(ImageRect { x: 0.0, y: 16.0, w: 551.0, h: 319.0 }, 551.0, 351.0);
+        assert_eq!(s.y, 15.0);
+        // 滚动分支（图片大于视口）：qRound（理想 −79.8 → −80、−11.45 → −11）。
+        let s = snap_origin(ImageRect { x: -79.8, y: -11.45, w: 660.0, h: 382.1 }, 550.0, 350.0);
+        assert_eq!((s.x, s.y), (-80.0, -11.0));
+    }
+
+    #[test]
+    fn imageviewer_fit_early_return_keeps_pan() {
+        let mut s = ImageViewerState::new();
+        s.set_viewport(550.0, 350.0);
+        s.set_image(RgbaImage::from_pixel(1100, 700, image::Rgba([1, 2, 3, 255])));
+        // 1:1 状态下可平移（图片大于视口）。
+        s.fit_normal_size();
+        assert_eq!(s.fit_mode(), FitMode::NormalSize);
+        s.mouse_down((300.0, 200.0), true);
+        s.mouse_move((350.0, 220.0));
+        s.mouse_up();
+        let pan = s.image_rect();
+        assert_ne!(pan.x, -275.0); // 已平移
+        // 再次 fitNormalSize：目标缩放 == 当前 → 早退，平移保留（C++ 怪癖）。
+        let before = s.image_rect();
+        s.fit_normal_size();
+        assert_eq!(s.image_rect().x, before.x);
+        // fitToWidget：目标不同 → 复位平移并居中（1100×700 → 550×350 恰好填满）。
+        s.fit_to_widget();
+        let r = s.image_rect();
+        assert_eq!((r.x, r.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn imageviewer_autofit_decision_uses_original_dims() {
+        let mut s = ImageViewerState::new();
+        s.set_viewport(550.0, 350.0);
+        s.set_image(RgbaImage::from_pixel(1100, 700, image::Rgba([1, 2, 3, 255])));
+        // 裁到很小的区域（内容 100×100），但原图 1100×700 —— autoFitImage 的
+        // 判定仍按原图（C++ 用 contentImage）→ FitWidget（放大到 5.5）。
+        s.begin_crop();
+        s.mouse_down((0.0, 15.0), false);
+        s.mouse_move((50.0, 65.0));
+        s.mouse_up();
+        s.end_crop();
+        let (cw, ch) = s.content_size();
+        assert!(cw < 550.0 && ch < 350.0);
+        s.auto_fit_image();
+        assert_eq!(s.fit_mode(), FitMode::FitWidget);
+        let expect = (550.0f64 / cw).min(350.0 / ch);
+        assert!((s.scale_factor() - expect).abs() < 1e-9);
     }
 }

@@ -43,9 +43,12 @@ pub const ICON_SEARCH: &str = "search";
 /// 文件选择钮图标（DTK SP_DirOpenIcon 系）。
 pub const ICON_FOLDER_OPEN: &str = "folder-open";
 
-/// DTK 单行输入高（PM_ButtonMinimizedSize 24/36）。
+/// DTK 单行输入高 = `max(PM_ButtonMinimizedSize, 行高 + 6)`。
+///
+/// T59 探针：16px 应用字体下 QLineEdit/DLineEdit sizeHint 高 = 紧凑 **30** /
+/// 普通 36；PM 值 24/36 只是最小高。
 pub fn line_edit_height_for(mode: SizeMode) -> f64 {
-    crate::sizemode::button_minimized_size(mode)
+    crate::sizemode::line_edit_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT)
 }
 
 /// 输入框右侧特征钮宽（dlineedit_p.h defaultButtonWidth = element(28, 40)）。
@@ -226,6 +229,7 @@ impl RenderOnce for SuggestSideButton {
             .justify_center()
             .w(px(w as f32))
             .h(px(h as f32))
+            .rounded(px(crate::sizemode::frame_radius(cx.dtk_theme().size_mode()) as f32)) // T38：suggest 侧钮圆角 = PM_FrameRadius
             .bg(normal.bg)
             .text_color(fg)
             .cursor_pointer()
@@ -262,12 +266,18 @@ impl RenderOnce for PasswordEyeButton {
 // 六种输入控件构造（gpui-kit 内核 + DTK 规格/装饰）
 // ---------------------------------------------------------------------------
 
+/// DTK 输入面板填充（PE_PanelLineEdit 未聚焦 = Button 底无描边；T38 探针实测，
+/// gpui-kit 内核 bg 走 theme.background/248 与 Qt 不符，用静态 refine 覆盖）。
+fn input_fill(cx: &App) -> gpui_kit::Hsla {
+    cx.dtk_palette().button().to_hsla()
+}
+
 /// `DLineEdit`：DTK 单行输入（高 24/36，圆角/配色走 DTK 主题映射）。
 pub fn line_edit(state: &Entity<InputState>, cx: &App) -> Input {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
     // 注意：Input 自带同名 inherent `h()`（多行专用），必须走 Styled::h 才能
     // 覆盖 gpui-kit 默认 input_h(Size::Medium)=32，否则紧凑 24 不生效。
-    gpui_kit::Styled::h(Input::new(state), px(h as f32))
+    gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx))
 }
 
 /// 新建显隐状态句柄（初始密文）。调用方持有（Gallery 等保留实体）。
@@ -289,23 +299,34 @@ pub fn sync_password_masked(
 /// `DPasswordEdit`：密文输入 + suggest 眼钮（点击切换密文/明文）。
 ///
 /// `echo` 句柄由调用方持有；眼钮每帧从句柄读状态换图标（回应式）。
+/// T38 探针：编辑填充与侧钮之间有 10px 透明缝（Qt 结构 = 独立两件，非连续填充），
+/// 侧钮不能走 suffix（suffix 在填充内部），必须外置为兄弟元素。
 pub fn password_edit(
     state: &Entity<InputState>,
     echo: &Rc<Cell<EchoMode>>,
     cx: &App,
-) -> Input {
+) -> gpui_kit::AnyElement {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
-    gpui_kit::Styled::h(Input::new(state), px(h as f32)).suffix(PasswordEyeButton {
+    let eye = PasswordEyeButton {
         id: ElementId::named_usize("dtk-password-eye", 0),
         state: state.clone(),
         echo: echo.clone(),
-    })
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0)) // T38 探针：填充 270 + 缝 10 + 钮 40
+        .h(px(h as f32))
+        .child(gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx)).flex_1())
+        .child(eye.into_any_element())
+        .into_any_element()
 }
 
 /// `DSearchEdit`：搜索输入——search 前缀图标 + 可清除。
 pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
     gpui_kit::Styled::h(Input::new(state), px(h as f32))
+        .bg(input_fill(cx))
         .cleanable(true)
         .prefix(
             div()
@@ -316,7 +337,7 @@ pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
         )
 }
 
-/// `DFileChooserEdit`：路径输入 + suggest 目录钮。
+/// `DFileChooserEdit`：路径输入 + suggest 目录钮（侧钮外置，同 DPasswordEdit）。
 ///
 /// `on_choose` 在点击目录钮时触发（真实文件对话框由应用层打开）。
 pub fn file_chooser_edit(
@@ -324,22 +345,43 @@ pub fn file_chooser_edit(
     state: &Entity<InputState>,
     cx: &App,
     on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Input {
+) -> gpui_kit::AnyElement {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
     let btn = SuggestSideButton::new(child_id(&id.into(), "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
         .on_click(on_choose);
-    gpui_kit::Styled::h(Input::new(state), px(h as f32)).suffix(btn)
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .h(px(h as f32))
+        .child(gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx)).flex_1())
+        .child(btn.into_any_element())
+        .into_any_element()
+}
+
+/// DSpinBox 高 = 行编辑高 + 4。
+///
+/// T38 探针（普通）：Qt DSpinBox sizeHint 141×40（并非行输入的 36）。
+/// T59 探针（紧凑）：129×34 —— 行输入 30 + 4，旧值 28 偏小。
+pub fn spin_box_height_for(mode: SizeMode) -> f64 {
+    crate::sizemode::spin_box_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT)
 }
 
 /// `DSpinBox`：数字输入 + 上下步进（dspinbox.cpp：内部即 DLineEdit + 步进钮）。
+///
+/// T38 已知差异：Qt 形态 = 编辑区（约 221 宽）+ 右侧两个独立 38×38 圆角方钮
+/// （caret-up/caret-down，间隙 13/10）；gpui-kit NumberInput 的 stepper 布局内置
+/// 无法重排（读写内核数值也无公开 API），此处仅对齐高度/底色/聚焦描边，
+/// 按钮排布留待上游支持或 fork（见 known-issues）。
 pub fn spin_box(state: &Entity<InputState>, cx: &App) -> NumberInput {
-    let h = line_edit_height_for(cx.dtk_theme().size_mode());
-    NumberInput::new(state).stepper(true).h(px(h as f32))
+    let h = spin_box_height_for(cx.dtk_theme().size_mode());
+    NumberInput::new(state).stepper(true).h(px(h as f32)).bg(input_fill(cx))
 }
 
 /// `DTextEdit`：多行文本（DTK 高度交给调用方布局，auto-grow 由 Textarea 承担）。
-pub fn text_edit(state: &Entity<TextareaState>) -> Textarea {
-    Textarea::new(state)
+/// 底色 = Button（T38 探针：DTextEdit 未聚焦填充与单行一致，非 Base 白）。
+pub fn text_edit(state: &Entity<TextareaState>, cx: &App) -> Textarea {
+    Textarea::new(state).bg(input_fill(cx))
 }
 
 // ---------------------------------------------------------------------------
@@ -352,9 +394,12 @@ mod tests {
 
     #[test]
     fn line_edit_height_matches_pixel_metric() {
-        // PM_ButtonMinimizedSize：紧凑 24 / 普通 36
-        assert_eq!(line_edit_height_for(SizeMode::Compact), 24.0);
+        // T59 探针：高 = max(PM_ButtonMinimizedSize 24/36, 行高 24 + 6) → 30 / 36
+        assert_eq!(line_edit_height_for(SizeMode::Compact), 30.0);
         assert_eq!(line_edit_height_for(SizeMode::Normal), 36.0);
+        // 行高更大时最小高不再生效（35 + 6 = 41）
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Compact, 35.0), 41.0);
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Normal, 35.0), 41.0);
     }
 
     #[test]

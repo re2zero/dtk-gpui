@@ -130,8 +130,13 @@ fn frame_radius(cx: &App) -> Pixels {
     px(frame_radius_for(cx.dtk_theme().size_mode()) as f32)
 }
 
+/// 按钮高：`max(PM_ButtonMinimizedSize, 行高 + 4)`。
+///
+/// T59 探针：16px 应用字体下 Qt `QPushButton::sizeHint` 高 = 紧凑 28 / 普通 36
+/// ——`PM_ButtonMinimizedSize`（24/36）只是最小高，不能直接当控件高。
 fn button_height(cx: &App) -> Pixels {
-    px(button_minimized_size_for(cx.dtk_theme().size_mode()) as f32)
+    let mode = cx.dtk_theme().size_mode();
+    px(crate::sizemode::push_button_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT) as f32)
 }
 
 /// Qt Disabled 组的 palette 派生规则（Disabled = blend(color, window×α)，
@@ -224,10 +229,18 @@ pub fn resolve_button_colors(
     }
 }
 
-/// 按钮几何（高 / 圆角 / 水平内边距）。高 = PM_ButtonMinimizedSize，
-/// 圆角 = PM_FrameRadius，内边距 = PM_ContentsMargins 10。
+/// 按钮几何（高 / 圆角 / 水平内边距）。
+///
+/// T37 探针真值（t37_metrics）：DPushButton("普通按钮") sizeHint 92×36，
+/// CJK advance = 64（12pt = 16px，四字整宽）⇒ 普通模式左右各 14px。
+/// T59 探针补紧凑模式：同一文本 92−8=84 ⇒ 左右各 12px（高 36→28）。
 pub fn button_geometry(cx: &App) -> (Pixels, Pixels, Pixels) {
-    (button_height(cx), frame_radius(cx), px(10.0))
+    let mode = cx.dtk_theme().size_mode();
+    (
+        button_height(cx),
+        frame_radius(cx),
+        px(crate::sizemode::push_button_h_padding(mode) as f32),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +274,8 @@ impl PushButton {
             kind: ButtonKind::Push,
             disabled: false,
             stretch: false,
-            font_size: 14.0,
+            // T37：DTK 应用默认字体 12pt=16px（探针墨高 16 实测），不是 14
+            font_size: 16.0,
             on_click: None,
         }
     }
@@ -433,9 +447,15 @@ impl RenderOnce for IconButton {
         let p = cx.dtk_palette().clone();
         let highlight = p.highlight();
         let hovered = !self.disabled && hover_state(window, cx, &self.id);
-        let side = button_minimized_size_for(cx.dtk_theme().size_mode());
-        let inset = if self.circle { ICON_PANEL_INSET } else { 0.0 };
-        let icon_side = f64::from(self.icon_size) - inset * 2.0;
+        // DIconButton 外框 = max(PM_ButtonMinimizedSize, iconSize + 12)：
+        // 普通 36 / 紧凑 28（icon 16；T59 探针 sizeHint）。
+        let side = crate::sizemode::icon_button_size(
+            cx.dtk_theme().size_mode(),
+            f64::from(self.icon_size),
+        );
+        // T37 探针（PE_IconButtonPanel CircleButton 分支）：圆画在 adjusted(3,3,-3,-3)
+        // = 30×30，图标 16×16 居中于整个 36×36（不随圆内缩）。
+        let bg_size = if self.circle { side - 6.0 } else { side };
 
         let bg = |state| generated_brush(p.button(), BrushRole::Button, state, dark, highlight);
         let fg = |state| generated_brush(p.button_text(), BrushRole::ButtonText, state, dark, highlight);
@@ -449,7 +469,7 @@ impl RenderOnce for IconButton {
 
         let icon_color = if self.disabled { disabled_fg } else if hovered { hover_fg } else { normal_fg };
         let icon = zoom_icon(
-            self.icon.color(icon_color.to_hsla()).size(px(icon_side as f32)),
+            self.icon.color(icon_color.to_hsla()).size(self.icon_size),
             hovered,
             &id,
         );
@@ -460,16 +480,26 @@ impl RenderOnce for IconButton {
             .items_center()
             .justify_center()
             .size(px(side as f32))
-            .when(circle, |d| d.rounded_full())
-            .when(!circle, |d| d.rounded(frame_radius(cx)))
+            .child(
+                div()
+                    .id(child_id(&id, "icon-bg"))
+                    .size(px(bg_size as f32))
+                    .when(circle, |d| d.rounded_full())
+                    .when(!circle && !flat, |d| d.rounded(frame_radius(cx)))
+                    .when(self.disabled, |d| d.bg(disabled_bg.to_hsla()))
+                    .when(!self.disabled && !flat, |d| {
+                        d.bg(normal_bg.to_hsla())
+                            .when(hovered, |d| d.bg(hover_bg.to_hsla()))
+                            .when(!hovered, move |d| d.hover(move |s| s.bg(hover_bg.to_hsla())))
+                            .active(move |s| s.bg(press_bg.to_hsla()))
+                    })
+                    .child(icon),
+            )
             .when(self.disabled, |d| {
-                d.bg(disabled_bg.to_hsla()).cursor_default()
+                d.cursor_default()
             })
             .when(!self.disabled, |d| {
-                d.when(!flat, |d| d.bg(normal_bg.to_hsla()))
-                    .when(!flat, move |d| d.hover(move |s| s.bg(hover_bg.to_hsla())))
-                    .when(!flat, move |d| d.active(move |s| s.bg(press_bg.to_hsla())))
-                    .cursor_pointer()
+                d.cursor_pointer()
                     .on_hover({
                         let key = id.clone();
                         move |entered, window, cx| set_hover_state(&key, *entered, window, cx)
@@ -478,7 +508,6 @@ impl RenderOnce for IconButton {
                         d.on_click(move |e, w, cx| cb(e, w, cx))
                     })
             })
-            .child(icon)
     }
 }
 
@@ -545,10 +574,11 @@ impl RenderOnce for ToolButton {
             .items_center()
             .justify_center()
             .gap(px(6.))
-            .h(h)
+            // T37：DToolButton sizeHint 116×39（探针实测），比普通按钮高 3
+            .h(px(39.0))
             .px(px_pad)
             .rounded(radius)
-            .text_size(px(14.))
+            .text_size(px(16.))
             .when(self.disabled, |d| {
                 d.text_color(disabled_fg.to_hsla()).cursor_default()
             })
@@ -653,16 +683,6 @@ enum BoxPos {
     OnlyOne,
 }
 
-impl BoxPos {
-    fn has_left(self) -> bool {
-        matches!(self, BoxPos::Beginning | BoxPos::OnlyOne)
-    }
-
-    fn has_right(self) -> bool {
-        matches!(self, BoxPos::End | BoxPos::OnlyOne)
-    }
-}
-
 impl RenderOnce for ButtonBox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dark = cx.dtk_is_dark();
@@ -676,6 +696,15 @@ impl RenderOnce for ButtonBox {
         let disabled = self.disabled;
         let black = |a: f64| DtkColor::rgba(0.0, 0.0, 0.0, a).to_hsla();
         let text_color = p.text().to_hsla();
+        // T37 源码真值（dbuttonbox.cpp paintEvent）：整盒先画一次 CE_PushButtonBevel
+        // （rect() 全域），段只叠 hover/press/checked 的圆角覆盖层。失焦窗口 bevel
+        // 走 Inactive 组（#ECECEC，探针伪影）；聚焦/正常显示 = Button 组。
+        let base = if disabled {
+            p.q(theme::palette::ColorGroup::Disabled, theme::palette::Role::Button)
+                .to_hsla()
+        } else {
+            p.button().to_hsla()
+        };
 
         let box_key = box_id.clone();
         let buttons = self.buttons.into_iter().enumerate().map(move |(i, btn)| {
@@ -689,15 +718,21 @@ impl RenderOnce for ButtonBox {
                 BoxPos::Middle
             };
             let checked = i == selected;
+            let is_icon_seg = btn.icon.is_some();
             let key = child_id(&box_key, btn.name.clone());
             let hovered = !disabled && hover_state(window, cx, &key);
+            // T37 探针（t37_box）：iconSize 12×12；段宽 = 图标 12+4 + 2×段内边距
+            // − 框边距（首/尾 −1，中 −2）⇒ 图标段 35/34/35；文本段 = advance+20 − 同序。
+            // T59 探针：内边距随模式 10/8（"One" 58→54），框边距不变。
+            let pad = crate::sizemode::button_box_segment_padding(cx.dtk_theme().size_mode());
+            let frame = if matches!(position, BoxPos::Middle) { 2.0 } else { 1.0 };
+            let seg_w = if is_icon_seg {
+                12.0 + 4.0 + 2.0 * pad - frame
+            } else {
+                32.0 + 2.0 * pad - frame
+            } as f32;
             let content = match btn.icon {
-                Some(icon) => zoom_icon(
-                    // 图标 16px（PM_IconButtonIconSize 档；18px 会命中 bloom DCI 尺寸匹配死区）
-                icon.color(text_color).size(px(16.0)),
-                    hovered,
-                    &key,
-                ),
+                Some(icon) => zoom_icon(icon.color(text_color).size(px(12.0)), hovered, &key),
                 None => div()
                     .text_color(text_color)
                     .text_size(px(14.))
@@ -711,12 +746,9 @@ impl RenderOnce for ButtonBox {
                 .items_center()
                 .justify_center()
                 .h(height)
-                .w(px((f64::from(height) * 1.4) as f32))
-                .my(px(1.0)) // PM_FrameMargins = 1（shadow_radius 0 + max(0,1)）
-                .when(position.has_left(), |d| d.ml(px(1.0)))
-                .when(position.has_right(), |d| d.mr(px(1.0)))
-                .when(position.has_left(), move |d| d.rounded_tl(radius).rounded_bl(radius))
-                .when(position.has_right(), move |d| d.rounded_tr(radius).rounded_br(radius))
+                .w(px(seg_w))
+                // paintEvent 覆盖层：drawRoundedRect(rect, radius, radius) 逐段全圆角
+                .rounded(radius)
                 .when(disabled, |d| d.cursor_default())
                 .when(!disabled, |d| {
                     d.cursor_pointer()
@@ -734,7 +766,14 @@ impl RenderOnce for ButtonBox {
                 .child(content)
         });
 
-        div().id(box_id).flex().flex_row().items_center().children(buttons)
+        div()
+            .id(box_id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .rounded(radius)
+            .bg(base)
+            .children(buttons)
     }
 }
 
@@ -790,10 +829,16 @@ impl RenderOnce for FloatingButton {
         let content = outer - 2.0 * crate::sizemode::floating_button_frame_margin();
         let id = self.id.clone();
 
-        // 阴影：adjustL(+30)（对 Highlight 底），radius 5，y 偏移 2
+        // 阴影：adjustL(+30)，radius 5，y 偏移 2。T37 剖面实测：Qt drawShadow 是
+        // 3r×3r 小底 blur 再九宫格拉伸，圆外 1-2px 有效 α≈0.09——全 α 直接 blur
+        // 会强 ~5 倍，故色 alpha 压到 0.2。
+        let shadow_color = {
+            let c = adjust_lightness(highlight, 30).to_hsla();
+            Hsla { a: 0.2, ..c }
+        };
         let shadow = BoxShadow {
             blur_radius: px(5.0),
-            ..BoxShadow::new(px(0.0), px(2.0), adjust_lightness(highlight, 30).to_hsla())
+            ..BoxShadow::new(px(0.0), px(2.0), shadow_color)
         };
 
         // bg 走 Highlight 角色（backgroundRole == Highlight → Button = highlight）
@@ -894,20 +939,23 @@ impl RenderOnce for CommandLinkButton {
         let p = cx.dtk_palette().clone();
         let highlight = p.highlight();
         let fg = |state| generated_brush(highlight, BrushRole::Highlight, state, dark, highlight);
-        let (h, radius, px_pad) = button_geometry(cx);
+        let (_h, _radius, _px_pad) = button_geometry(cx); // 尺寸按 sizeHint 78×30 硬编码（见下注）
         let (normal_fg, hover_fg, press_fg) =
             (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
         let disabled_fg = disabled_color(highlight, p.window(), dark);
 
+        // T37 探针实测：DCommandLinkButton sizeHint 78×30（dcommandlinkbutton.cpp
+        // LeftMargins3+RightMargins3+TextMargins4×2 / TopLeft3+Bottom3），文本 16px，
+        // 纯文本链无底板（CE_TextButton 只画 Highlight 文本）。
         div()
             .id(self.id)
             .flex()
             .items_center()
             .justify_center()
-            .h(h)
-            .px(px_pad)
-            .rounded(radius)
-            .text_size(px(14.))
+            .h(px(30.0))
+            .px(px(7.0))
+            .py(px(3.0))
+            .text_size(px(16.))
             .when(self.disabled, |d| d.text_color(disabled_fg.to_hsla()).cursor_default())
             .when(!self.disabled, |d| {
                 d.text_color(normal_fg.to_hsla())
@@ -930,6 +978,45 @@ impl RenderOnce for CommandLinkButton {
 mod tests {
     use super::*;
     use theme::palette::standard_palette;
+
+    /// T37 权威真值（tools/probe/t37_brush.cpp 直接调 DStyle::generatedBrush 实测，
+    /// 2026-11-29）：亮/暗主题按钮族各状态底色。容忍 ±2/255（Qt HSL spec 取整链
+    /// fromHsl 在中间步骤的逐通道舍入无法逐位复刻）。
+    #[test]
+    fn t37_brush_truth_vs_probe() {
+        let p = light();
+        let dark = false;
+        let hl = p.highlight();
+        assert_eq!(hl.to_hex(), "#1F6EE7"); // 运行时 accent（探针实测，非表值 #0081FF）
+        let near = |a: DtkColor, r: u8, g: u8, b: u8| {
+            // DtkColor 的 rgba 字段（Hsla 是 h/s/l/a——记忆里的坑）
+            let (r2, g2, b2) = (
+                (a.r * 255.0).round() as i32,
+                (a.g * 255.0).round() as i32,
+                (a.b * 255.0).round() as i32,
+            );
+            assert!((r2 - r as i32).abs() <= 2 && (g2 - g as i32).abs() <= 2 && (b2 - b as i32).abs() <= 2,
+                    "got ({r2},{g2},{b2}) want ({r},{g},{b})");
+        };
+        // light push：normal/hover/press（press = blend(adjustColor(HSL L-20,RGB B+20), accent α0.1)）
+        near(generated_brush(p.button(), BrushRole::Button, BrushState::Normal, dark, hl), 229, 229, 229);
+        near(generated_brush(p.button(), BrushRole::Button, BrushState::Hover, dark, hl), 206, 206, 206);
+        near(generated_brush(p.button(), BrushRole::Button, BrushState::Press, dark, hl), 163, 171, 195);
+        // dark push
+        let pd = standard_palette(theme::color::ColorType::Dark);
+        let hld = pd.highlight();
+        assert_eq!(hld.to_hex(), "#024CCA");
+        near(generated_brush(pd.button(), BrushRole::Button, BrushState::Normal, true, hld), 68, 68, 68);
+        near(generated_brush(pd.button(), BrushRole::Button, BrushState::Hover, true, hld), 86, 86, 86);
+        near(generated_brush(pd.button(), BrushRole::Button, BrushState::Press, true, hld), 48, 56, 95);
+        // ButtonText press = Highlight（直接返回）
+        near(generated_brush(p.button_text(), BrushRole::ButtonText, BrushState::Press, dark, hl), 31, 110, 231);
+        // suggest 渐变亮端 = adjustColor(accent, L+10)。t37_hsl 探针实测 Qt 真身
+        // adjustColor(#1F6EE7, +10L) = (53,125,233)，与我们的 HSL 管线逐位一致。
+        // （建议按钮 PNG 第 0 行采到的 (50,123,233) 是圆角/描边下的合成样本，
+        // 渲染级对比归 widget_diff 对探针 PNG，不在此断言。）
+        near(adjust_lightness(hl, 10), 53, 125, 233);
+    }
 
     fn light() -> Palette {
         standard_palette(theme::color::ColorType::Light)

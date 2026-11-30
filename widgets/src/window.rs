@@ -6,8 +6,9 @@
 //!
 //! - **DTitlebar**：高 50（紧凑 40，`DSizeModeHelper::element(40, 50)`；
 //!   DConfig `titlebarHeight` 0<v≤100 时覆盖）。Base 底；左侧图标 32×32
-//!   （`element(24, 32)`，DIconButton 槽 48 宽，oracle 图标原点 (10, 9)）；
-//!   可选侧边栏开合钮 48×48（DCI `window_sidebar`，oracle 字形 14×12）。
+//!   （`element(24, 32)`）：`leftLayout->insertSpacing(0,10)` → 图标原点
+//!   (10, 9)、图标槽 42（T55 探针 leftArea 42×50）；可选侧边栏开合钮
+//!   48×48 紧随其后（布局间距 5 → x=47..95，DCI `window_sidebar` 字形 14×12）。
 //!   中央区按 `updateCenterArea`：整条标题栏居中、左右各留
 //!   max(左区宽, 右区宽)；标题 16px / Text 70%。右侧按钮区每钮
 //!   titlebarHeight×titlebarHeight（50×50）且右缘贴窗口：菜单 / 最小化 /
@@ -17,27 +18,40 @@
 //!   `widgets/assets/window/*.webp`）。oracle 字形尺寸：菜单 12×11、
 //!   最小化 12×1、最大化 12×9、恢复 13×11、关闭 10×10（均居中于 50 盒）。
 //!   非 hover 时背景透明、字形 ButtonText（70% 前景）；hover/press 背景 =
-//!   10% 前景色（light #E5E5E5 / dark #3E3E3E，oracle 实测 229/61）；
-//!   press 时字形改画 Highlight（oracle 蓝 #1F6EE7 = 本机 accent）。
-//! - **标题栏阴影**（DShadowLine）：20px 竖向渐变（SVG 峰值 .03 light /
-//!   .10 dark；oracle 合成后实测 ≈.055 / .12）；分隔线 1px 10% 前景色
-//!   （light #E5E5E5 / dark 10% 白，默认隐藏，collections 显式开启）。
-//! - **DMainWindow 窗口壳**：PM_TopLevelWindowRadius 18（compact 同值）、
-//!   边框 1px（`DMainWindow::init` 亮度反转色 alpha .08 → light 黑 8% /
-//!   dark 白 8%）、客户端阴影（PM_Shadow…由 DXcb 合成：radius 20、
-//!   offset (0, 4)、normal α .35 / active α .6），四周留 24px 透明边距
-//!   （gpui 元素外的阴影必须由元素自己画）。最大化/全屏：圆角与阴影消失。
+//!   10% 前景色叠 Base（light 255→#E6E6E6、dark 40→#3D3D3D，T55 探针整 50×50
+//!   矩形、无圆角）；press 时字形改画**不透明** Highlight（light #1F6EE7 /
+//!   dark #024CCA）。字形 = 3x 图层经 Qt 平滑缩放（面积平均）到 50：菜单墨迹
+//!   12×11、最小化 12×1、最大化 12×9、关闭 10×10（CPU 预缩放后 1:1 贴图）。
+//! - **标题栏阴影**（DShadowLine）：20px 竖向渐变（SVG 只写 stop-opacity、无 fill
+//!   → **黑色**渐变，峰值 .03 light / .10 dark，线性到 0；T55 探针首行 241@248 /
+//!   33@37）；分隔线
+//!   1px 10% 前景色（light #E5E5E5 / dark #3E3E3E，默认隐藏，collections 显式开启）。
+//! - **DMainWindow 窗口壳**：运行时 `windowRadius()` 实测 **12**（`PM_TopLevelWindowRadius`
+//!   的 18 只是 style metric，DXcb 实际取 12——T55 探针角部弧线拟合 + 属性值一致）、
+//!   边框 1px（亮度反转色 alpha .08 → light 黑 8% / dark 白 8%，画在内容**之上**、
+//!   不挤占客户区）、合成器阴影（本机 KWin 的窗口阴影：横向 ~40px / 顶 ~12px 衰减，
+//!   用 BoxShadow radius 20 / offset (0,4) / normal α .35 / active α .6 近似，
+//!   24px 透明边距是 DXcb 的 shadowRadius+offset 语义，边缘 24px 内逐像素标定）。
+//!   最大化/全屏：圆角与阴影消失。
+//! - **独立演示标题栏**（collections ExampTitlebar）：顶部圆角 **18**（字面量）、
+//!   1px FrameBorder 画在内容之上、溢出按圆角裁切（关闭钮悬停底色被裁）。
 //! - **全屏自动隐藏**（`setAutoHideOnFullscreen`）：全屏时标题栏高 0；
 //!   鼠标 y<2 时恢复、y>标题栏高时收起（`eventFilter` 的 HoverMove 分支）。
-//! - **QMenu（标题栏菜单）**：Window 底、1px 8% 前景边框、radius 8；面板
-//!   上下 padding 8、项高 32、项左右内缩 6；文本 16px **纯黑/纯白**
-//!   （oracle 实测，非 70% Text）；文本左边距 27、右边距 23（给子菜单箭头
-//!   留位，oracle 面板宽 = 文本 + 64）；hover 高亮 Highlight +
-//!   HighlightedText；分隔线 2px 10% 前景（宽同项）；子菜单箭头 4×9。
+//! - **QMenu（标题栏菜单）**：T54 按 chameleon `drawMenuItem` / PE_PanelMenu 源码
+//!   与本机 QMenu 探针（`tools/probe/t54_menu.cpp`）重标定：面板 = Window 色
+//!   **α0.3**（模糊底以不透明近似）、DXcb 1px 8% 边框、radius **12**；上下
+//!   padding 8、项高 32、高亮块左右内缩 6/圆角 **6**；文本 16px **纯黑/纯白**
+//!   （BrightText，非 70% Text），文本 x = 面板左缘 + 32（墨迹 33），
+//!   行顶 = 项顶 + 3（`textRect y+3`，高 24）；hover 高亮 Highlight +
+//!   HighlightedText；分隔线 2px（light 黑 10% / dark 白 5%，宽同高亮块）；
+//!   子菜单箭头 icon 盒 9×11 位于项右缘 −16..−8、项顶 +10（SP_ArrowEnter =
+//!   go-next 主题图标，墨迹 4×9 在盒内 x 3..6/y 0..8）；面板宽 =
+//!   `max(162, 文本 + 60)`（子菜单项 +12，测量与绘制同字体）。
 //!
-//! 已知简化：标题栏拖拽移动窗口不做（gpui 元素内模拟无意义）；窗口阴影
-//! 用 BoxShadow 近似 DXcb 合成阴影；侧边栏模糊底（BehindWindowBlend）用
-//! Button 色平替（真实观感依赖壁纸）；菜单不做子菜单展开。
+//! 已知简化：标题栏拖拽移动窗口不做（gpui 元素内模拟无意义）；窗口阴影用
+//! BoxShadow 近似合成器阴影（尾部长于 24px 边距的部分被裁掉）；侧边栏模糊底
+//! （BehindWindowBlend）按无模糊合成器的回退色 #D2D2D2/#202020 平替（真实观感依赖
+//! 壁纸与模糊支持）；菜单不做子菜单展开。
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -58,6 +72,7 @@ use theme::ActiveDtkTheme;
 
 use crate::buttons::child_id;
 use crate::flags::{read_flag, set_flag};
+use crate::tabbar::{measure_text_width, TAB_FONT_FAMILY};
 
 // ---------------------------------------------------------------------------
 // 规格常量（dstyle.cpp / dtitlebar.cpp / dshadowline.cpp + oracle）
@@ -71,8 +86,15 @@ pub const TITLEBAR_HEIGHT_COMPACT: f64 = 40.0;
 pub const TITLEBAR_ICON_SIZE: f64 = 32.0;
 /// 标题栏图标尺寸：紧凑模式。
 pub const TITLEBAR_ICON_SIZE_COMPACT: f64 = 24.0;
-/// 图标的 DIconButton 布局槽宽（32 图标 + 2×PM_ButtonMargin 8）。
-pub const TITLEBAR_ICON_SLOT: f64 = 48.0;
+/// 图标左边距（`leftLayout->insertSpacing(0, 10)`；T55 探针：图标原点 = 标题栏左缘 +10）。
+pub const TITLEBAR_ICON_OFFSET: f64 = 10.0;
+/// 图标的布局槽宽（10 边距 + 32 图标；T55 探针左区 42×50）。
+pub const TITLEBAR_ICON_SLOT: f64 = 42.0;
+/// 左区相邻控件的布局间距（DTK `QBoxLayout` spacing 5；探针侧边栏钮 x=47 = 42+5）。
+pub const TITLEBAR_LAYOUT_SPACING: f64 = 5.0;
+/// ExampTitlebar 独立演示外框的顶部圆角（collections windowexample.cpp 字面量 18，
+/// 与顶窗运行时圆角 12 不同——后者 T55 探针实测 `windowRadius()==12`）。
+pub const TITLEBAR_FRAME_RADIUS: f64 = 18.0;
 /// 侧边栏开合钮尺寸（`DefaultExpandButtonHeight` = 48）。
 pub const TITLEBAR_SIDEBAR_BUTTON: f64 = 48.0;
 /// 标题字号（应用默认字体，oracle 16px）。
@@ -81,8 +103,10 @@ pub const TITLEBAR_FONT_SIZE: f64 = 16.0;
 pub const TITLEBAR_LINE_HEIGHT: f64 = 24.0;
 /// 标题栏按钮 hover/press 叠层 alpha（`QColor(0,0,0,255*0.1)` / 白 10%）。
 pub const WINDOW_BUTTON_OVERLAY_ALPHA: f64 = 0.10;
-/// 顶窗圆角（PM_TopLevelWindowRadius，compact 同值）。
-pub const WINDOW_RADIUS: f64 = 18.0;
+/// 顶窗圆角（**运行时** `DMainWindow::windowRadius()` 实测 12；`PM_TopLevelWindowRadius`
+/// 的 18 只是 style metric，DXcb/合成器实际取 12——T55 探针 windowRadius() 与角部
+/// 弧线拟合一致，推翻 T25 的 18）。
+pub const WINDOW_RADIUS: f64 = 12.0;
 /// 顶窗边框宽（DXcb borderWidth 默认 1）。
 pub const WINDOW_BORDER_WIDTH: f64 = 1.0;
 /// 顶窗边框 alpha（`DMainWindow::init` 亮度反转色 alpha .08）。
@@ -101,13 +125,14 @@ pub const WINDOW_SHADOW_MARGIN: f64 = 24.0;
 pub const TITLEBAR_SEPARATOR_ALPHA: f64 = 0.10;
 /// 标题栏阴影高度（DShadowLine 的 20px 渐变贴图）。
 pub const TITLEBAR_SHADOW_HEIGHT: f64 = 20.0;
-/// 标题栏阴影峰值 alpha：light（oracle 合成后 ≈5.5%）。
-pub const TITLEBAR_SHADOW_ALPHA_LIGHT: f64 = 0.055;
-/// 标题栏阴影峰值 alpha：dark（oracle 合成后 ≈12%）。
-pub const TITLEBAR_SHADOW_ALPHA_DARK: f64 = 0.12;
-/// 菜单面板圆角（oracle 角部曲线 ≈8）。
-pub const MENU_RADIUS: f64 = 8.0;
-/// 菜单面板边框 alpha（oracle light 222/248 → ≈8%；dark 53/40 → ≈6%）。
+/// 标题栏阴影峰值 alpha：light（DShadowLine 的 `titlebar_shadow_20px.svg`
+/// 顶行 stop-opacity .03；T55 探针合成实测 50 行首行 241 = 248×(1−.03)）。
+pub const TITLEBAR_SHADOW_ALPHA_LIGHT: f64 = 0.03;
+/// 标题栏阴影峰值 alpha：dark（SVG .10；探针 37×.9=33）。
+pub const TITLEBAR_SHADOW_ALPHA_DARK: f64 = 0.10;
+/// 菜单面板圆角（DXcb 弹窗圆角；T54 实测边框弧线从 (41,29) 到 (29,41) → 12）。
+pub const MENU_RADIUS: f64 = 12.0;
+/// 菜单面板边框 alpha（T54 实测：light 230/252、dark 51/37 ≈ 8%）。
 pub const MENU_BORDER_ALPHA: f64 = 0.08;
 /// 菜单项高（oracle 高亮块 32）。
 pub const MENU_ITEM_HEIGHT: f64 = 32.0;
@@ -115,22 +140,44 @@ pub const MENU_ITEM_HEIGHT: f64 = 32.0;
 pub const MENU_PADDING_Y: f64 = 8.0;
 /// 菜单项左右内缩（oracle 高亮块距面板内缘 6）。
 pub const MENU_ITEM_MARGIN_X: f64 = 6.0;
-/// 菜单项文本左边距（oracle 文本 x − 项左缘 = 27）。
-pub const MENU_TEXT_INSET: f64 = 27.0;
-/// 菜单项文本右边距（给子菜单箭头留位；面板宽 = 文本 + 64）。
-pub const MENU_TEXT_RIGHT: f64 = 23.0;
+/// 菜单项高亮圆角（chameleon `drawRoundedRect(rect, 6, 6)`；T54 实测 r=6）。
+pub const MENU_ITEM_RADIUS: f64 = 6.0;
+/// 菜单项文本左边距（相对高亮块；Qt 文本 x = item 左缘 + realMargins(32)，
+/// 高亮内缩 6 → 6 + 26 = 32，探测墨迹起点 x=33）。
+pub const MENU_TEXT_INSET: f64 = 26.0;
+/// 菜单项文本顶端偏移（chameleon `textRect y + Menu_ItemHTextMargin(3)`，
+/// 高 24 的文本盒与 QFont height 24 等高 → 文本行顶 = item 顶 + 3）。
+pub const MENU_TEXT_TOP: f64 = 3.0;
+/// 菜单项箭头盒右边距（相对高亮块；Qt 箭头盒 = item 右缘 −17..−8）。
+pub const MENU_TEXT_RIGHT: f64 = 2.0;
 /// 菜单字号（应用默认字体，oracle 16px）。
 pub const MENU_FONT_SIZE: f64 = 16.0;
 /// 菜单项行高。
 pub const MENU_LINE_HEIGHT: f64 = 24.0;
 /// 菜单分隔线高度（oracle 2px）。
 pub const MENU_SEPARATOR_HEIGHT: f64 = 2.0;
-/// 菜单分隔线 alpha（oracle 227/251 ≈ 9.5%）。
+/// 菜单分隔线 alpha：light（chameleon `QColor(0,0,0,255*0.1)`）。
 pub const MENU_SEPARATOR_ALPHA: f64 = 0.10;
-/// 子菜单箭头尺寸（oracle 4×9 折线）。
-pub const MENU_ARROW_WIDTH: f64 = 8.0;
-/// 子菜单箭头高度。
-pub const MENU_ARROW_HEIGHT: f64 = 10.0;
+/// 菜单分隔线 alpha：dark（chameleon `QColor(255,255,255,255*0.05)`；T54 实测 47/37）。
+pub const MENU_SEPARATOR_ALPHA_DARK: f64 = 0.05;
+/// 子菜单箭头 icon 盒宽（Qt `smallIconSize(16)` 宽、`2*smallIconSize/3` 高 → 9×11）。
+pub const MENU_ARROW_WIDTH: f64 = 9.0;
+/// 子菜单箭头 icon 盒高。
+pub const MENU_ARROW_HEIGHT: f64 = 11.0;
+/// 子菜单箭头盒顶端偏移（Qt rect = 项中线 ±5；项高 32、中线 15.5 → 盒顶 10，
+/// 但 Qt 用整数 rect.center().y() = 15 → 盒 = +10..+20，图标墨迹占其顶部 9 行）。
+pub const MENU_ARROW_TOP: f64 = 10.0;
+/// 菜单面板底色 alpha（chameleon `PE_PanelMenu`：有窗口模糊时 window 色 α0.3）。
+pub const MENU_PANEL_ALPHA: f64 = 0.30;
+/// 菜单最小宽度（chameleon `CT_MenuItem` 的 `qMax(162, width)`）。
+pub const MENU_MIN_WIDTH: f64 = 162.0;
+/// 菜单宽度公式常数（**普通模式**）：PM_SmallIconSize(14) + 2*PM_FrameRadius(8)
+/// + PM_FrameRadius(8) + (PM_SmallIconSize 14 + PM_FrameRadius 8) = 60
+/// （T54 实测 128 文本 → 188 面板）。紧凑模式按 T59 探针取 52
+/// （见 [`crate::sizemode::menu_width_extra`]）。
+pub const MENU_WIDTH_PADDING: f64 = 60.0;
+/// 子菜单项额外宽度（`2 * Menu_ArrowHMargin` = 12）。
+pub const MENU_SUBMENU_EXTRA: f64 = 12.0;
 
 // ---------------------------------------------------------------------------
 // 纯函数：尺寸与几何
@@ -188,14 +235,21 @@ pub fn titlebar_center_insets(left_width: f64, right_width: f64) -> (f64, f64) {
     )
 }
 
-/// 左区宽：图标槽 + 侧边栏钮 + 自定义控件声明宽之和。
+/// 左区宽：图标槽（10 边距 + 32 图标 = 42）+ 侧边栏钮 48 + 自定义控件声明宽，
+/// 控件之间按 DTK 布局间距 5 相加（T55 探针：图标 + 侧栏钮左区 = 95）。
 pub fn titlebar_left_width(has_icon: bool, has_sidebar_toggle: bool, extra: f64) -> f64 {
-    let mut w = extra;
-    if has_icon {
-        w += TITLEBAR_ICON_SLOT;
-    }
+    let mut w = if has_icon { TITLEBAR_ICON_SLOT } else { 0.0 };
     if has_sidebar_toggle {
+        if w > 0.0 {
+            w += TITLEBAR_LAYOUT_SPACING;
+        }
         w += TITLEBAR_SIDEBAR_BUTTON;
+    }
+    if extra > 0.0 {
+        if w > 0.0 {
+            w += TITLEBAR_LAYOUT_SPACING;
+        }
+        w += extra;
     }
     w
 }
@@ -205,19 +259,46 @@ pub fn titlebar_right_width(button_count: usize, button_size: f64, extra: f64) -
     extra + button_count as f64 * button_size
 }
 
-/// 菜单面板高度 = 2 边框 + 2 padding + 项数×32 + 分隔线数×2。
+/// 菜单面板高度 = 2 padding + 项数×32 + 分隔线数×2（T54 探针：9 项 + 2 线 → 308；
+/// 边框画在客户区外，不占内容高度）。
 pub fn menu_height_for(item_count: usize, separator_count: usize) -> f64 {
-    2.0 * WINDOW_BORDER_WIDTH
-        + 2.0 * MENU_PADDING_Y
+    2.0 * MENU_PADDING_Y
         + item_count as f64 * MENU_ITEM_HEIGHT
         + separator_count as f64 * MENU_SEPARATOR_HEIGHT
 }
 
-/// 菜单面板宽度 = 文本宽 + 左边距 27 + 右边距 23 + 2 项内缩 6 + 2 边框
-/// （oracle：文本 130 → 面板 194）。
+/// 菜单面板宽度：`max(162, 文本宽 + 60)`（chameleon `CT_MenuItem`：
+/// realMargins(30) + 文本 + frameRadius(8) + 右侧 22，再 `qMax(162, …)`）。
 pub fn menu_width_for_text(text_width: f64) -> f64 {
-    text_width + MENU_TEXT_INSET + MENU_TEXT_RIGHT + 2.0 * MENU_ITEM_MARGIN_X
-        + 2.0 * WINDOW_BORDER_WIDTH
+    menu_width_for_text_for(SizeMode::Normal, text_width)
+}
+
+/// 尺寸模式版本的菜单宽度：`文本 + extra（紧凑 52 / 普通 60）`，下限 162。
+///
+/// T59 探针：同一项表 DMenu sizeHint 宽 188（普通）/ 180（紧凑），高不变。
+pub fn menu_width_for_text_for(mode: SizeMode, text_width: f64) -> f64 {
+    (text_width + crate::sizemode::menu_width_extra(mode)).max(MENU_MIN_WIDTH)
+}
+
+/// 菜单面板宽度（按项表）：普通项 `文本 + 60`、子菜单项再 `+12`，取最大，
+/// 最后 `max(162)`。
+pub fn menu_width_for_items<'a>(items: impl IntoIterator<Item = (&'a str, bool)>, mut text_width: impl FnMut(&str) -> f64) -> f64 {
+    menu_width_for_items_for(SizeMode::Normal, items, text_width)
+}
+
+/// 尺寸模式版本的项表宽度（见 [`menu_width_for_text_for`]）。
+pub fn menu_width_for_items_for<'a>(
+    mode: SizeMode,
+    items: impl IntoIterator<Item = (&'a str, bool)>,
+    mut text_width: impl FnMut(&str) -> f64,
+) -> f64 {
+    let extra = crate::sizemode::menu_width_extra(mode);
+    let mut max_width = MENU_MIN_WIDTH;
+    for (text, submenu) in items {
+        let w = text_width(text) + extra + if submenu { MENU_SUBMENU_EXTRA } else { 0.0 };
+        max_width = max_width.max(w);
+    }
+    max_width
 }
 
 /// 菜单弹出位置：与菜单按钮左对齐，越界时收进窗口（Qt 按屏幕收）。
@@ -265,15 +346,37 @@ pub fn titlebar_shadow_alpha(p: &Palette) -> f64 {
     }
 }
 
+/// 标题栏阴影色：`titlebar_shadow_20px.svg` 只有 `stop-opacity`、没有 fill，
+/// SVG 默认填充为**黑色**——亮暗主题都是黑 → 透明（light 峰值 .03 / dark .10），
+/// 暗色下不是白色叠层（T55 探针首行 33@37 = 37×.9）。
+pub fn titlebar_shadow_color(p: &Palette) -> DtkColor {
+    overlay(
+        DtkColor::from_rgba8(0, 0, 0, 255),
+        titlebar_shadow_alpha(p),
+    )
+}
+
 /// 标题栏阴影渐变（上浓下淡）。
 pub fn titlebar_shadow_gradient(p: &Palette) -> gpui_kit::Background {
-    let peak = fg_overlay(p, titlebar_shadow_alpha(p));
+    let peak = titlebar_shadow_color(p);
     // gpui 的角度语义：0° 指向顶部（首色标在底部），180° 才是上浓下淡。
     linear_gradient(
         180.0,
         linear_color_stop(peak.to_hsla(), 0.0),
         linear_color_stop(overlay(peak, 0.0).to_hsla(), 1.0),
     )
+}
+
+/// 侧边栏背景条（DTitlebar 的 sidebarBackgroundWidget 内 DBlurEffectWidget）。
+///
+/// 本机 `DWindowManagerHelper::hasBlurWindow()==false` → `DBlurEffectWidget` 回退
+/// 纯色 **#D2D2D2 / #202020**（dblureffectwidget.cpp `getMaskColor`）；T55 探针
+/// 标题栏条带实测 211 ≈ D2（有模糊时才是 AutoColor α0.898 叠壁纸，随壁纸变化）。
+pub fn titlebar_sidebar_strip_color(p: &Palette) -> DtkColor {
+    match p.color_type {
+        theme::ColorType::Dark => DtkColor::from_rgba8(0x20, 0x20, 0x20, 255),
+        _ => DtkColor::from_rgba8(0xD2, 0xD2, 0xD2, 255),
+    }
 }
 
 /// 标题栏分隔线（DStyle 10% 前景）。
@@ -303,14 +406,27 @@ pub fn menu_text_color(p: &Palette) -> DtkColor {
     }
 }
 
+/// 菜单面板底色：Qt 是 `window α0.3` 叠在**窗口模糊底**上（chameleon
+/// `PE_PanelMenu` / `MENU_PANEL_ALPHA`；本机探针：白底上合成 252、
+/// 红底上 (252,74,74)）。gpui 元素不能模糊背后内容——α0.3 会让页面内容
+/// 直接透出（观感偏「透明玻璃」），故用**不透明 Window 色**近似：
+/// 均匀背景下与「α0.3 叠同色模糊底」同值，且与 T25 oracle 的观感一致。
+pub fn menu_panel_color(p: &Palette) -> DtkColor {
+    p.window()
+}
+
 /// 菜单边框色。
 pub fn menu_border_color(p: &Palette) -> DtkColor {
     fg_overlay(p, MENU_BORDER_ALPHA)
 }
 
-/// 菜单分隔线色。
+/// 菜单分隔线色（light 黑 10% / dark 白 5%，chameleon drawMenuItemBackground）。
 pub fn menu_separator_color(p: &Palette) -> DtkColor {
-    fg_overlay(p, MENU_SEPARATOR_ALPHA)
+    let alpha = match p.color_type {
+        theme::ColorType::Dark => MENU_SEPARATOR_ALPHA_DARK,
+        _ => MENU_SEPARATOR_ALPHA,
+    };
+    fg_overlay(p, alpha)
 }
 
 /// 窗口客户端阴影。
@@ -448,13 +564,123 @@ pub fn glyph_image(glyph: WindowGlyph, color: DtkColor) -> Option<Arc<RenderImag
     Some(render)
 }
 
-/// 字形元素：画在 `size`×`size` 的盒子里（DCI 画布按盒缩放到 iconSize）。
+/// 面积平均（box）缩放。
+///
+/// Qt 的 `DDciIcon` 在 dpr=1 时会取 3x 图层再用
+/// `QImage::scaled(..., Qt::SmoothTransformation)` 缩到 iconSize：整数倍降采样
+/// 等价于**逐轴 box 平均**（T55 探针对比 golden：150→50 后字形 AA 边 166/195
+/// 与 Qt 逐像素一致；GPU 双线性会得到 100/233，笔画偏细偏亮）。非整数倍时按
+/// 源/目标像素重叠长度加权（Qt smooth 的近似）。
+fn resize_area(img: &image::RgbaImage, tw: u32, th: u32) -> image::RgbaImage {
+    let (sw, sh) = (img.width(), img.height());
+    if sw == tw && sh == th {
+        return img.clone();
+    }
+    let weights = |src: u32, dst: u32| -> Vec<Vec<(usize, f32)>> {
+        let scale = src as f64 / dst as f64;
+        (0..dst as usize)
+            .map(|i| {
+                let lo = i as f64 * scale;
+                let hi = (i + 1) as f64 * scale;
+                let mut ws = Vec::new();
+                let mut sum = 0.0f64;
+                let mut s = lo.floor() as usize;
+                while s < src as usize && (s as f64) < hi {
+                    let overlap = (hi.min(s as f64 + 1.0) - lo.max(s as f64)).max(0.0);
+                    if overlap > 0.0 {
+                        ws.push((s, overlap as f32));
+                        sum += overlap;
+                    }
+                    s += 1;
+                }
+                if sum > 0.0 {
+                    for (_, w) in ws.iter_mut() {
+                        *w = (*w as f64 / sum) as f32;
+                    }
+                }
+                ws
+            })
+            .collect()
+    };
+    let wx = weights(sw, tw);
+    let wy = weights(sh, th);
+    // 预乘累积（rgb 已由 SourceIn 统一为前景色，但仍按通用实现处理）
+    let mut tmp = vec![[0.0f32; 4]; (tw * sh) as usize];
+    for y in 0..sh as usize {
+        for (dx, ws) in wx.iter().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for &(sx, w) in ws {
+                let p = img.get_pixel(sx as u32, y as u32).0;
+                let a = p[3] as f32;
+                acc[0] += p[0] as f32 * a * w;
+                acc[1] += p[1] as f32 * a * w;
+                acc[2] += p[2] as f32 * a * w;
+                acc[3] += a * w;
+            }
+            tmp[y * tw as usize + dx] = acc;
+        }
+    }
+    let mut out = image::RgbaImage::new(tw, th);
+    for dy in 0..th as usize {
+        for x in 0..tw as usize {
+            let mut acc = [0.0f32; 4];
+            for &(sy, w) in &wy[dy] {
+                let p = tmp[sy * tw as usize + x];
+                for k in 0..4 {
+                    acc[k] += p[k] * w;
+                }
+            }
+            let a = acc[3];
+            let (r, g, b) = if a > 0.0 {
+                ((acc[0] / a).round(), (acc[1] / a).round(), (acc[2] / a).round())
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            out.put_pixel(
+                x as u32,
+                dy as u32,
+                image::Rgba([r as u8, g as u8, b as u8, a.round().clamp(0.0, 255.0) as u8]),
+            );
+        }
+    }
+    out
+}
+
+/// 着色 + 面积平均缩放到 `size`（Qt `DDciIcon::paint` 的 pixmapScale 语义），
+/// 按 (字形, 颜色, 尺寸) 缓存。绘制时 1:1 贴图，避免 GPU 采样。
+pub fn glyph_image_at(glyph: WindowGlyph, color: DtkColor, size: f64) -> Option<Arc<RenderImage>> {
+    type Key = (WindowGlyph, u32, u32, u32, u32, u32);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Arc<RenderImage>>>> = OnceLock::new();
+    let px = size.round().max(1.0) as u32;
+    let key = (
+        glyph,
+        (color.r * 255.0).round() as u32,
+        (color.g * 255.0).round() as u32,
+        (color.b * 255.0).round() as u32,
+        (color.a * 255.0).round() as u32,
+        px,
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().ok().and_then(|m| m.get(&key).cloned()) {
+        return Some(hit);
+    }
+    let tinted = tint_glyph(decode_glyph(glyph)?, color);
+    let scaled = resize_area(&tinted, px, px);
+    let render = Arc::new(RenderImage::new(vec![icons::render::to_gpui_frame(
+        image::Frame::new(scaled),
+    )]));
+    if let Ok(mut m) = cache.lock() {
+        m.insert(key, render.clone());
+    }
+    Some(render)
+}
+
+/// 字形元素：画在 `size`×`size` 的盒子里（CPU 预缩放到盒尺寸后 1:1 绘制）。
 fn glyph_element(glyph: WindowGlyph, color: DtkColor, size: f64) -> AnyElement {
-    match glyph_image(glyph, color) {
+    match glyph_image_at(glyph, color, size) {
         Some(image) => img(image)
             .w(px(size as f32))
             .h(px(size as f32))
-            .object_fit(ObjectFit::Contain)
             .into_any_element(),
         None => div().w(px(size as f32)).h(px(size as f32)).into_any_element(),
     }
@@ -844,7 +1070,8 @@ impl RenderOnce for Titlebar {
         let separator = titlebar_separator_color(&p);
         let strip = self.sidebar_strip;
 
-        // ---- 左区：图标槽 + 侧边栏钮 + 自定义控件
+        // ---- 左区：图标槽（10 边距 + 32 图标）+ 侧边栏钮 + 自定义控件
+        // 布局间距 5 来自 DTK QBoxLayout（T55 探针：图标 x=10..42、侧栏钮 x=47..95）。
         let mut left_area = div()
             .absolute()
             .left(px(0.))
@@ -852,7 +1079,8 @@ impl RenderOnce for Titlebar {
             .h_full()
             .flex()
             .flex_row()
-            .items_center();
+            .items_center()
+            .gap(px(TITLEBAR_LAYOUT_SPACING as f32));
         if let Some(icon) = self.icon.take() {
             left_area = left_area.child(
                 div()
@@ -860,7 +1088,7 @@ impl RenderOnce for Titlebar {
                     .h_full()
                     .flex()
                     .items_center()
-                    .justify_center()
+                    .pl(px(TITLEBAR_ICON_OFFSET as f32))
                     .child(icon),
             );
         }
@@ -873,7 +1101,8 @@ impl RenderOnce for Titlebar {
                 div()
                     .id(sid.clone())
                     .w(px(TITLEBAR_SIDEBAR_BUTTON as f32))
-                    .h_full()
+                    .h(px(TITLEBAR_SIDEBAR_BUTTON as f32))
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -913,12 +1142,16 @@ impl RenderOnce for Titlebar {
             );
         }
         for (w, widget) in std::mem::take(&mut self.left) {
+            // 声明的宽就是该控件的布局槽宽（Qt QWidget 只在自己的 rect 内绘制，
+            // 溢出部分被裁掉）：QLabel 不换行、超出即截断（T55 bar2 字幕）。
             left_area = left_area.child(
                 div()
                     .w(px(w as f32))
                     .h_full()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
+                    .overflow_hidden()
                     .child(widget),
             );
         }
@@ -999,17 +1232,21 @@ impl RenderOnce for Titlebar {
 
         // ---- 组装
         let double_cb = self.on_double_click.clone();
+        let framed = self.framed;
+        let frame_border = p.frame_border().to_hsla();
         let bar = div()
             .id(id.clone())
             .relative()
             .w_full()
             .h(px(height as f32))
             .when(!self.transparent, |d| d.bg(p.base().to_hsla()))
-            .when(self.framed, |d| {
-                d.rounded_tl(px(WINDOW_RADIUS as f32))
-                    .rounded_tr(px(WINDOW_RADIUS as f32))
-                    .border_1()
-                    .border_color(p.frame_border().to_hsla())
+            .when(framed, |d| {
+                // collections ExampTitlebar：顶部圆角 18 + 1px FrameBorder 画在
+                // **内容之上**（`rect().adjusted(0,0,-1,-1)` 不挤压布局），
+                // 并按圆角裁掉关闭钮的悬停底色（DClipEffectWidget）。
+                d.rounded_tl(px(TITLEBAR_FRAME_RADIUS as f32))
+                    .rounded_tr(px(TITLEBAR_FRAME_RADIUS as f32))
+                    .overflow_hidden()
             })
             .when_some(double_cb, |d, cb| {
                 d.on_mouse_down(MouseButton::Left, move |event, window, cx| {
@@ -1026,7 +1263,7 @@ impl RenderOnce for Titlebar {
                         .top(px(0.))
                         .bottom(px(0.))
                         .w(px(width as f32))
-                        .bg(p.button().to_hsla()),
+                        .bg(titlebar_sidebar_strip_color(&p).to_hsla()),
                 )
             })
             .child(left_area)
@@ -1041,6 +1278,43 @@ impl RenderOnce for Titlebar {
                         .bottom(px(0.))
                         .h(px(1.))
                         .bg(separator.to_hsla()),
+                )
+            })
+            .when(framed, |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let w = f64::from(bounds.size.width);
+                            let h = f64::from(bounds.size.height);
+                            let ox = f64::from(bounds.origin.x);
+                            let oy = f64::from(bounds.origin.y);
+                            let r = TITLEBAR_FRAME_RADIUS - 0.5;
+                            let k = r * 0.552_284_8;
+                            let (x0, y0, x1, y1) = (ox + 0.5, oy + 0.5, ox + w - 0.5, oy + h - 0.5);
+                            let mut b = PathBuilder::stroke(px(1.));
+                            b.move_to(point(px((x0 + r) as f32), px(y0 as f32)));
+                            b.line_to(point(px((x1 - r) as f32), px(y0 as f32)));
+                            b.cubic_bezier_to(
+                                point(px((x1 - r + k) as f32), px(y0 as f32)),
+                                point(px(x1 as f32), px((y0 + r - k) as f32)),
+                                point(px(x1 as f32), px((y0 + r) as f32)),
+                            );
+                            b.line_to(point(px(x1 as f32), px(y1 as f32)));
+                            b.line_to(point(px(x0 as f32), px(y1 as f32)));
+                            b.line_to(point(px(x0 as f32), px((y0 + r) as f32)));
+                            b.cubic_bezier_to(
+                                point(px(x0 as f32), px((y0 + r - k) as f32)),
+                                point(px((x0 + r - k) as f32), px(y0 as f32)),
+                                point(px((x0 + r) as f32), px(y0 as f32)),
+                            );
+                            if let Ok(path) = b.build() {
+                                window.paint_path(path, frame_border);
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
             });
         bar
@@ -1134,15 +1408,26 @@ impl TitlebarMenu {
 }
 
 impl RenderOnce for TitlebarMenu {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
         let border = menu_border_color(&p);
         let separator = menu_separator_color(&p);
         let text = menu_text_color(&p);
         let highlight = p.highlight();
         let highlight_text = p.highlighted_text();
+        let panel = menu_panel_color(&p);
+        let _ = MENU_PANEL_ALPHA;
         let id = self.id.clone();
         let on_item = self.on_item.clone();
+
+        // chameleon `CT_MenuItem::sizeHint` 的宽度公式：面板宽按项表逐项
+        // `文本 + extra`（普通 60 / 紧凑 52，子菜单 +12）取最大，再 `max(162)`。
+        // 测量与绘制同字体（TAB_FONT_FAMILY = gallery 根字体，见 tabbar 模块）。
+        let width = menu_width_for_items_for(
+            cx.dtk_theme().size_mode(),
+            self.items.iter().map(|i| (i.label.as_ref(), i.submenu)),
+            |t| measure_text_width(window, t, TAB_FONT_FAMILY, MENU_FONT_SIZE),
+        );
 
         let mut column = div().flex().flex_col().py(px(MENU_PADDING_Y as f32));
         for (index, item) in self.items.into_iter().enumerate() {
@@ -1166,8 +1451,8 @@ impl RenderOnce for TitlebarMenu {
                     .h(px(MENU_ITEM_HEIGHT as f32))
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .rounded(px(4.))
+                    .items_start()
+                    .rounded(px(MENU_ITEM_RADIUS as f32))
                     .pl(px(MENU_TEXT_INSET as f32))
                     .pr(px(MENU_TEXT_RIGHT as f32))
                     .text_size(px(MENU_FONT_SIZE as f32))
@@ -1191,39 +1476,82 @@ impl RenderOnce for TitlebarMenu {
                             })
                         })
                     })
-                    .child(div().flex_1().child(item.label.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .mt(px(MENU_TEXT_TOP as f32))
+                            .child(item.label.clone()),
+                    )
                     .when(item.submenu, |d| {
+                        // Qt `drawMenuItem`：箭头 icon rect = 项右缘 −16..−8、
+                        // 项中线 ±5（9×11），内容为 SP_ArrowEnter（go-next 主题
+                        // 图标）→ 墨迹 4×9 位于盒内 x 3..6、y 0..8。gpui 用
+                        // 1px 折线复刻该墨迹（盒顶 = item 顶 + 10，整数对齐）。
                         d.child(
-                            div().w(px(MENU_ARROW_WIDTH as f32)).h(px(MENU_ARROW_HEIGHT as f32)).child(
-                                canvas(
+                            div()
+                                .w(px(MENU_ARROW_WIDTH as f32))
+                                .h(px(MENU_ARROW_HEIGHT as f32))
+                                .mt(px(MENU_ARROW_TOP as f32))
+                                .child(canvas(
                                     |_, _, _| (),
                                     move |bounds, _, window, _| {
-                                        let cx = bounds.center().x;
-                                        let cy = bounds.center().y;
+                                        let ox = f64::from(bounds.origin.x);
+                                        let oy = f64::from(bounds.origin.y);
+                                        let at = |x: f64, y: f64| {
+                                            point(px((ox + x) as f32), px((oy + y) as f32))
+                                        };
                                         let mut path = PathBuilder::stroke(px(1.2));
-                                        path.move_to(point(cx - px(2.), cy - px(4.)));
-                                        path.line_to(point(cx + px(2.), cy));
-                                        path.line_to(point(cx - px(2.), cy + px(4.)));
+                                        path.move_to(at(3.8, 0.5));
+                                        path.line_to(at(6.2, 4.5));
+                                        path.line_to(at(3.8, 8.5));
                                         if let Ok(path) = path.build() {
                                             window.paint_path(path, fg.to_hsla());
                                         }
                                     },
-                                ),
-                            ),
+                                )),
                         )
                     }),
             );
         }
 
+        // 面板：chameleon PE_PanelMenu（window α0.3）+ DXcb 1px 8% 边框、radius 12。
+        // 边框用 canvas 画在元素边界内 0.5px（div 的 border_1 会压缩内容 1px，
+        // 而 QMenu 的边框画在客户区外，内容布局不受影响）。
+        let border_color = border.to_hsla();
         div()
             .id(id)
+            .w(px(width as f32))
+            .font_family(TAB_FONT_FAMILY)
             .rounded(px(MENU_RADIUS as f32))
-            .bg(p.window().to_hsla())
-            .border_1()
-            .border_color(border.to_hsla())
+            .bg(panel.to_hsla())
             .shadow(vec![menu_box_shadow()])
             .overflow_hidden()
             .child(column)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let w = f64::from(bounds.size.width);
+                        let h = f64::from(bounds.size.height);
+                        let ox = f64::from(bounds.origin.x);
+                        let oy = f64::from(bounds.origin.y);
+                        let mut b = PathBuilder::stroke(px(1.));
+                        crate::dialogs::rounded_rect_into(
+                            &mut b,
+                            px((ox + 0.5) as f32),
+                            px((oy + 0.5) as f32),
+                            px((w - 1.) as f32),
+                            px((h - 1.) as f32),
+                            px((MENU_RADIUS - 0.5) as f32),
+                        );
+                        if let Ok(path) = b.build() {
+                            window.paint_path(path, border_color);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
     }
 }
 
@@ -1293,6 +1621,7 @@ impl RenderOnce for WindowFrame {
         let (radius, margin, shadow) =
             window_shell_metrics(self.radius, self.maximized, self.fullscreen);
         let shadow = shadow && self.shadow;
+        let border = window_border_color(&p).to_hsla();
         div()
             .id(self.id)
             .size_full()
@@ -1303,11 +1632,38 @@ impl RenderOnce for WindowFrame {
                     .size_full()
                     .rounded(px(radius as f32))
                     .bg(p.window().to_hsla())
-                    .border_1()
-                    .border_color(window_border_color(&p).to_hsla())
                     .when(shadow, |d| d.shadow(vec![window_box_shadow(self.active)]))
                     .overflow_hidden()
-                    .child(self.child),
+                    .child(self.child)
+                    // 1px 边框画在内容**之上**（Qt/DXcb：borderWidth 1 覆盖窗口最外
+                    // 一圈像素，不占客户区布局——T55 探针标题栏仍是整宽 700）。
+                    .when(radius > 0.0, |d| {
+                        d.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    let w = f64::from(bounds.size.width);
+                                    let h = f64::from(bounds.size.height);
+                                    let ox = f64::from(bounds.origin.x);
+                                    let oy = f64::from(bounds.origin.y);
+                                    let mut b = PathBuilder::stroke(px(1.));
+                                    crate::dialogs::rounded_rect_into(
+                                        &mut b,
+                                        px((ox + 0.5) as f32),
+                                        px((oy + 0.5) as f32),
+                                        px((w - 1.) as f32),
+                                        px((h - 1.) as f32),
+                                        px((radius - 0.5) as f32),
+                                    );
+                                    if let Ok(path) = b.build() {
+                                        window.paint_path(path, border);
+                                    }
+                                },
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                    }),
             )
     }
 }
@@ -1352,8 +1708,8 @@ mod tests {
 
     #[test]
     fn window_radius_vanishes_when_maximized_or_fullscreen() {
-        assert_eq!(window_radius_for(SizeMode::Normal, false, false), 18.0);
-        assert_eq!(window_radius_for(SizeMode::Compact, false, false), 18.0);
+        assert_eq!(window_radius_for(SizeMode::Normal, false, false), 12.0);
+        assert_eq!(window_radius_for(SizeMode::Compact, false, false), 12.0);
         assert_eq!(window_radius_for(SizeMode::Normal, true, false), 0.0);
         assert_eq!(window_radius_for(SizeMode::Normal, false, true), 0.0);
     }
@@ -1362,7 +1718,7 @@ mod tests {
     fn shell_metrics_keep_margin_when_maximized() {
         assert_eq!(
             window_shell_metrics(WINDOW_RADIUS, false, false),
-            (18.0, 24.0, true)
+            (12.0, 24.0, true)
         );
         assert_eq!(
             window_shell_metrics(WINDOW_RADIUS, true, false),
@@ -1373,26 +1729,64 @@ mod tests {
 
     #[test]
     fn center_insets_center_on_whole_titlebar() {
-        // collections：左区 96（图标 48 + 侧栏钮 48）、右区 200 → 中央区左缩 104
-        assert_eq!(titlebar_center_insets(96.0, 200.0), (104.0, 0.0));
-        assert_eq!(titlebar_center_insets(200.0, 96.0), (0.0, 104.0));
+        // T55 探针：左区 95（图标槽 42 + 间距 5 + 侧栏钮 48）、右区 200 →
+        // 中央区左缩 105，标题区 200..500（QT 标题墨迹 257..442）
+        assert_eq!(titlebar_center_insets(95.0, 200.0), (105.0, 0.0));
+        assert_eq!(titlebar_center_insets(200.0, 95.0), (0.0, 105.0));
         assert_eq!(titlebar_center_insets(150.0, 150.0), (0.0, 0.0));
     }
 
     #[test]
     fn left_width_counts_icon_and_sidebar_toggle() {
         assert_eq!(titlebar_left_width(false, false, 0.0), 0.0);
-        assert_eq!(titlebar_left_width(true, false, 0.0), 48.0);
-        assert_eq!(titlebar_left_width(true, true, 0.0), 96.0);
-        assert_eq!(titlebar_left_width(true, true, 220.0), 316.0);
+        assert_eq!(titlebar_left_width(true, false, 0.0), 42.0);
+        assert_eq!(titlebar_left_width(true, true, 0.0), 95.0);
+        assert_eq!(titlebar_left_width(true, true, 220.0), 320.0);
+        assert_eq!(titlebar_left_width(false, true, 0.0), 48.0);
+        // bar2：图标 42 + 间距 5 + 字幕 278 = 325（T55 探针左区宽）
+        assert_eq!(titlebar_left_width(true, false, 278.0), 325.0);
     }
 
     #[test]
-    fn menu_geometry_matches_oracle_panel() {
-        // oracle：8 项 + 1 分隔线 → 面板高 276（实测 275，含 1px 舍入）
-        assert_eq!(menu_height_for(8, 1), 276.0);
-        // oracle：文本 130 → 面板宽 194
-        assert_eq!(menu_width_for_text(130.0), 194.0);
+    fn menu_geometry_matches_probe_panel() {
+        // T54 探针（t54_menu）：9 项 + 2 分隔线 → 面板 188×308
+        assert_eq!(menu_height_for(9, 2), 308.0);
+        // 文本 128（“以管理员身份打开” 8 × 16px）→ 面板宽 188
+        assert_eq!(menu_width_for_text(128.0), 188.0);
+        // chameleon CT_MenuItem 的 qMax(162, …)
+        assert_eq!(menu_width_for_text(32.0), MENU_MIN_WIDTH);
+        // T59 探针：同一长项表紧凑模式窄 8（188 → 180）；短项仍被 162 下限钳住。
+        assert_eq!(menu_width_for_text_for(SizeMode::Compact, 128.0), 180.0);
+        assert_eq!(menu_width_for_text_for(SizeMode::Compact, 32.0), MENU_MIN_WIDTH);
+        // 子菜单项额外 +12（2 × Menu_ArrowHMargin）
+        assert_eq!(menu_width_for_items([("新建文档", true)], |_| 100.0), 172.0);
+        let w = menu_width_for_items(
+            [("粘贴", false), ("新建文档", true)],
+            |t| if t == "粘贴" { 32.0 } else { 64.0 },
+        );
+        assert_eq!(w, 162.0); // 64+60+12=136 < 162
+        let w2 = menu_width_for_items(
+            [("以管理员身份打开", false), ("新建文档", true)],
+            |t| if t == "粘贴" { 32.0 } else if t == "新建文档" { 64.0 } else { 128.0 },
+        );
+        assert_eq!(w2, 188.0);
+    }
+
+    #[test]
+    fn menu_panel_and_separator_colors_follow_chameleon() {
+        // PE_PanelMenu：Qt 为 window α0.3 叠模糊底；元素内用不透明 window 近似
+        let p = light();
+        let panel = menu_panel_color(&p);
+        assert!((panel.a - 1.0).abs() < 1e-9);
+        assert!((panel.r - p.window().r).abs() < 1e-9);
+        assert!((MENU_PANEL_ALPHA - 0.30).abs() < 1e-9);
+        // 分隔线 light 黑 10% / dark 白 5%
+        let sep = menu_separator_color(&light());
+        assert!((sep.a - 0.10).abs() < 1e-9);
+        assert!(sep.r < 0.01);
+        let sepd = menu_separator_color(&dark());
+        assert!((sepd.a - 0.05).abs() < 1e-9);
+        assert!(sepd.r > 0.99);
     }
 
     #[test]
@@ -1426,6 +1820,13 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_strip_uses_blur_fallback_color() {
+        // 无模糊合成器：DBlurEffectWidget 回退 #D2D2D2 / #202020（T55 探针 211）
+        assert_eq!(titlebar_sidebar_strip_color(&light()).to_hex(), "#D2D2D2");
+        assert_eq!(titlebar_sidebar_strip_color(&dark()).to_hex(), "#202020");
+    }
+
+    #[test]
     fn window_border_matches_dtk_init_alpha() {
         let border = window_border_color(&light());
         assert!((border.a - 0.08).abs() < 1e-9);
@@ -1436,8 +1837,26 @@ mod tests {
 
     #[test]
     fn titlebar_shadow_alpha_per_theme() {
-        assert!((titlebar_shadow_alpha(&light()) - 0.055).abs() < 1e-9);
-        assert!((titlebar_shadow_alpha(&dark()) - 0.12).abs() < 1e-9);
+        assert!((titlebar_shadow_alpha(&light()) - 0.03).abs() < 1e-9);
+        assert!((titlebar_shadow_alpha(&dark()) - 0.10).abs() < 1e-9);
+        // T55 探针：shadow line 首行 light 241 = 248×(1−.03)、dark 33 ≈ 37×.9
+        let first = |p: &Palette| {
+            let peak = titlebar_shadow_alpha(p);
+            let bg = if p.color_type == ColorType::Dark { 37.0 } else { 248.0 };
+            (bg * (1.0 - peak)).round()
+        };
+        assert_eq!(first(&light()), 241.0);
+        assert_eq!(first(&dark()), 33.0);
+    }
+
+    #[test]
+    fn titlebar_shadow_is_black_in_both_themes() {
+        for p in [light(), dark()] {
+            let c = titlebar_shadow_color(&p);
+            assert!(c.r < 0.01 && c.g < 0.01 && c.b < 0.01, "shadow must be black");
+        }
+        assert!((titlebar_shadow_color(&light()).a - 0.03).abs() < 1e-9);
+        assert!((titlebar_shadow_color(&dark()).a - 0.10).abs() < 1e-9);
     }
 
     #[test]
@@ -1456,6 +1875,37 @@ mod tests {
         assert_eq!(WindowGlyph::Maximize.ink_size(), (12.0, 9.0));
         assert_eq!(WindowGlyph::Menu.ink_size(), (12.0, 11.0));
         assert_eq!(WindowGlyph::Sidebar.ink_size(), (14.0, 12.0));
+    }
+
+    #[test]
+    fn glyph_area_downsample_matches_qt_smooth() {
+        // T55 探针：Qt `QImage::scaled(150→50, SmoothTransformation)` = 3×3 面积平均，
+        // 菜单墨迹落在 50 盒 x19..30 / y20..30（12×11），关闭 10×10 在 x20..29。
+        let bbox = |img: &image::RgbaImage| {
+            let (mut x0, mut y0, mut x1, mut y1) = (999, 999, 0, 0);
+            for (x, y, px) in img.enumerate_pixels() {
+                if px.0[3] > 0 {
+                    x0 = x0.min(x);
+                    y0 = y0.min(y);
+                    x1 = x1.max(x);
+                    y1 = y1.max(y);
+                }
+            }
+            (x0, y0, x1, y1)
+        };
+        let menu = resize_area(&decode_glyph(WindowGlyph::Menu).unwrap(), 50, 50);
+        assert_eq!(menu.dimensions(), (50, 50));
+        assert_eq!(bbox(&menu), (19, 20, 30, 30));
+        let close = resize_area(&decode_glyph(WindowGlyph::Close).unwrap(), 50, 50);
+        assert_eq!(bbox(&close), (20, 20, 29, 29));
+        // golden 合成值：关闭钮 X 角点 (20,20) 166 → α≈0.50（斜线 AA）；菜单顶行
+        // 两端 82 → α≈0.97（横条满覆盖，仅端点 1px 半覆盖）
+        let corner = close.get_pixel(20, 20).0[3] as f64 / 255.0;
+        assert!((corner - 0.50).abs() < 0.03, "corner alpha {corner}");
+        let core = menu.get_pixel(25, 25).0[3] as f64 / 255.0;
+        assert!(core > 0.95, "core alpha {core}");
+        let end = menu.get_pixel(19, 20).0[3] as f64 / 255.0;
+        assert!((end - 0.97).abs() < 0.03, "end alpha {end}");
     }
 
     #[test]

@@ -282,11 +282,32 @@ fn derive_ext(ext: &DRoleTable, dark: bool) -> (DRoleTable, DRoleTable) {
     (disabled, inactive)
 }
 
-/// `DGuiApplicationHelper::standardPalette(type)`。
+/// 运行时平台 accent（T37 探针实测）：light 下 DGuiApplicationHelper 运行时
+/// Highlight = 系统 accent `#1F6EE7`（dtkgui 表默认 #0081FF 只是无 accent 时的
+/// 兜底；deepin 运行时被 DConfig accent 覆盖），dark = #024CCA 与表一致。
+/// 库内不可读 DConfig → 默认取本机 Qt 实测值，`DTK_ACCENT` env 可覆盖。
+fn runtime_accent(dark: bool) -> Option<DtkColor> {
+    if let Ok(v) = std::env::var("DTK_ACCENT") {
+        if let Some(c) = DtkColor::from_hex(&v) {
+            return Some(c);
+        }
+    }
+    if dark {
+        None
+    } else {
+        Some(DtkColor::from_hex("#1F6EE7").unwrap())
+    }
+}
+
+/// `DGuiApplicationHelper::standardPalette(type)` + 运行时 accent 覆盖。
 pub fn standard_palette(color_type: ColorType) -> Palette {
     let dark = matches!(color_type, ColorType::Dark);
-    let normal = if dark { dark_qpalette() } else { light_qpalette() };
+    let mut normal = if dark { dark_qpalette() } else { light_qpalette() };
     let ext = if dark { dark_dpalette() } else { light_dpalette() };
+    // accent 覆盖要在 Disabled/Inactive 派生之前（Qt 同序：运行时调色板整体派生）
+    if let Some(a) = runtime_accent(dark) {
+        normal[Role::Highlight as usize] = a;
+    }
     let (disabled, inactive) = derive(&normal, dark);
     let (ext_disabled, ext_inactive) = derive_ext(&ext, dark);
     Palette {
@@ -310,7 +331,8 @@ mod tests {
         assert_eq!(p.window().to_hex(), "#F8F8F8");
         assert_eq!(p.base().to_hex(), "#FFFFFF");
         assert_eq!(p.button().to_hex(), "#E5E5E5");
-        assert_eq!(p.highlight().to_hex(), "#0081FF");
+        // T37：运行时 light Highlight = 平台 accent（dtkgui 表默认 #0081FF 被 DConfig 覆盖）
+        assert_eq!(p.highlight().to_hex(), "#1F6EE7");
         assert_eq!(p.highlighted_text().to_hex(), "#FFFFFF");
         assert_eq!(p.text().to_hex(), "#000000B2"); // 0.7*255 → 178
         assert_eq!(p.text_warning().to_hex(), "#FF5736");

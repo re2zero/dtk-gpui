@@ -9,17 +9,34 @@
 //! | 来源 | 紧凑 | 普通 |
 //! | --- | --- | --- |
 //! | PM_FrameRadius | 6 | 8 |
-//! | PM_ButtonMinimizedSize | 24 | 36 |
+//! | PM_ButtonMinimizedSize（**仅最小高**） | 24 | 36 |
 //! | PM_SwitchButtonHandle W×H | 24×20 | 30×24 |
 //! | PM_FloatingWidgetShadowRadius / VOffset | 4 / 2 | 8 / 4 |
 //! | PM_Layout*Spacing | 2 | 5 |
 //! | PM_SliderLength / ControlThickness | 16 / 20 | 20 / 24 |
+//! | PM_MenuButtonIndicator | 8 | 12 |
+//! | PM_TabBarTabH/VSpace | 12 | 16 |
 //! | Layout 边距（= PM_FrameRadius） | 6 | 8 |
 //! | dlineedit_p iconSize / defaultButtonWidth | 18 / 28 | 24 / 40 |
 //! | dtitlebar iconSize / titlebarHeight | 24 / 40 | 32 / 50 |
 //! | DDialog 按钮竖线高 | 20 | 30 |
 //! | DKeyLabel minHeight | 18 | 24 |
 //! | DFloatingMessage icon / close | 20 / 20 | 30 / 32 |
+//!
+//! 控件级实测（T59 探针 sizeHint，16px 应用字体行高 24）：
+//!
+//! | 控件 | 紧凑 | 普通 |
+//! | --- | --- | --- |
+//! | QPushButton 高（宽 = advance + 24/28） | 28 | 36 |
+//! | QLineEdit / DLineEdit 高 | 30 | 36 |
+//! | DIconButton 外框（icon 16） | 28 | 36 |
+//! | DSpinBox 高 | 34 | 40 |
+//! | QProgressBar 高（文本 / 无文本） | 36 / 12 | 40 / 16 |
+//! | DSlider 行高 / 柄 | 28 / 16×20 | 32 / 20×24 |
+//! | DSwitchButton 外框 | 48×28 | 58×32 |
+//! | DTitlebar 高 | 40 | 50 |
+//! | DTabBar 条高 / 标签宽基数 | 32 / 46 | 40 / 50 |
+//! | DMenu 宽增量 / 项高 | 52 / 32 | 60 / 32 |
 //!
 //! 与尺寸模式无关的固定值（PM_TopLevelWindowRadius 18、PM_ContentsMargins 10、
 //! PM_FocusBorderWidth 2、PM_ToolTipLabelWidth 300、Switch 轨道 40×20/50×24）
@@ -183,15 +200,184 @@ pub fn slider_handle_size(mode: SizeMode) -> (f64, f64) {
     (slider_length(mode), slider_control_thickness(mode))
 }
 
-/// `PM_MenuButtonIndicator`：紧凑 8 / 普通 `QCommonStyle` 默认 14
-/// （dstyle.cpp:2274）。
+/// `PM_MenuButtonIndicator`：紧凑 8 / 普通 `QCommonStyle` 默认（T59 探针：
+/// Qt 6.8 的默认值是 **12**，不是源码注释暗示的 14）。
 pub fn menu_button_indicator(mode: SizeMode) -> f64 {
-    element(mode, 8.0, 14.0)
+    element(mode, 8.0, 12.0)
 }
 
 /// `PM_ToolTipLabelWidth`：恒 300。
 pub fn tooltip_max_width() -> f64 {
     300.0
+}
+
+// ---------------------------------------------------------------------------
+// Qt QStyle 项（DStyle 覆写/直通；T59 探针两模式实测）
+// ---------------------------------------------------------------------------
+
+/// `PM_FrameMargins` = `PM_ShadowRadius + max(HOffset, VOffset)` = 1。
+pub fn frame_margins() -> f64 {
+    1.0
+}
+
+/// `PM_ShadowRadius`：恒 0。
+pub fn shadow_radius() -> f64 {
+    0.0
+}
+
+/// `PM_ShadowHOffset`：恒 0。
+pub fn shadow_h_offset() -> f64 {
+    0.0
+}
+
+/// `PM_ShadowVOffset`：恒 1。
+pub fn shadow_v_offset() -> f64 {
+    1.0
+}
+
+/// `PM_ContentsSpacing`：恒 10（列表项间距；DTK 布局 spacing 另有 2/5）。
+pub fn contents_spacing() -> f64 {
+    10.0
+}
+
+/// `PM_IndicatorWidth/Height`、`PM_ExclusiveIndicatorWidth/Height`：恒 16。
+pub fn indicator_size() -> f64 {
+    16.0
+}
+
+/// `PM_SliderTickmarkOffset`：恒 14。
+pub fn slider_tickmark_offset() -> f64 {
+    14.0
+}
+
+/// `PM_ScrollBarSliderMin`：恒 36。
+pub fn scrollbar_slider_min() -> f64 {
+    36.0
+}
+
+/// `PM_LineEditIconSize`（Qt ≥ 6.2）：恒 20。
+pub fn line_edit_icon_pixel_size() -> f64 {
+    20.0
+}
+
+/// `PM_LineEditIconMargin`：恒 3。
+pub fn line_edit_icon_margin() -> f64 {
+    3.0
+}
+
+/// `PM_SmallIconSize`：恒 14。
+pub fn small_icon_size() -> f64 {
+    14.0
+}
+
+/// `PM_ButtonIconSize`：恒 16。
+pub fn button_icon_size() -> f64 {
+    16.0
+}
+
+/// `PM_ListViewIconSize` / `PM_LargeIconSize`：恒 24。
+pub fn list_view_icon_size() -> f64 {
+    24.0
+}
+
+/// `PM_IconViewIconSize`：恒 32。
+pub fn icon_view_icon_size() -> f64 {
+    32.0
+}
+
+/// `PM_ToolBarIconSize`：恒 16。
+pub fn toolbar_icon_size() -> f64 {
+    16.0
+}
+
+/// `PM_ButtonMargin`：恒 8。
+pub fn button_margin() -> f64 {
+    8.0
+}
+
+/// `PM_DefaultFrameWidth`：恒 1。
+pub fn default_frame_width() -> f64 {
+    1.0
+}
+
+/// `PM_MenuBarItemSpacing`：恒 6。
+pub fn menu_bar_item_spacing() -> f64 {
+    6.0
+}
+
+/// `PM_MenuBarHMargin`：恒 10。
+pub fn menu_bar_h_margin() -> f64 {
+    10.0
+}
+
+/// `PM_MenuBarVMargin`：恒 6。
+pub fn menu_bar_v_margin() -> f64 {
+    6.0
+}
+
+/// `PM_MenuHMargin`：恒 0。
+pub fn menu_h_margin() -> f64 {
+    0.0
+}
+
+/// `PM_MenuVMargin`：实测恒 **8**（6.7.47 二进制；`.reference` 源码的
+/// `PM_TopLevelWindowRadius`（18）分支在该版本未生效）。
+pub fn menu_v_margin() -> f64 {
+    8.0
+}
+
+/// `PM_ScrollView_ScrollBarOverlap`：恒 true。
+pub fn scroll_view_scrollbar_overlap() -> bool {
+    true
+}
+
+/// `PM_TabBarTabHSpace` / `PM_TabBarTabVSpace`：紧凑 12 / 普通 16。
+///
+/// **T59 探针新发现**：这组值不在 `DSizeModeHelper` 调用点里——发行版 Qt 给
+/// `QCommonStyle` 层也接了尺寸模式，`.reference/dtkwidget` 源码看不到该分支。
+pub fn tab_bar_h_space(mode: SizeMode) -> f64 {
+    element(mode, 12.0, 16.0)
+}
+
+/// `PM_TabBarTabVSpace`：紧凑 12 / 普通 16（同上）。
+pub fn tab_bar_v_space(mode: SizeMode) -> f64 {
+    element(mode, 12.0, 16.0)
+}
+
+/// `PM_TabBarBaseHeight`：恒 1。
+pub fn tab_bar_base_height() -> f64 {
+    1.0
+}
+
+/// `PM_TabBarTabOverlap`：恒 0。
+pub fn tab_bar_tab_overlap() -> f64 {
+    0.0
+}
+
+/// `PM_TabBarTabHSpace` + 34（chameleon 标签内边距/图标盒的常数部分）：
+/// 紧凑 46 / 普通 50。探针：`Tab 1`（advance 50）标签宽 96 / 100。
+pub fn tab_width_base(mode: SizeMode) -> f64 {
+    tab_bar_h_space(mode) + 34.0
+}
+
+/// `DTabBar` 条高：紧凑 32 / 普通 40（标签 hint 28 / 36，另加 4 条命中留白）。
+pub fn tab_bar_height(mode: SizeMode) -> f64 {
+    element(mode, 32.0, 40.0)
+}
+
+/// `DTabBar` 命中高：条高 − 4（紧凑 28 / 普通 36，顶部内缩 2）。
+pub fn tab_hit_height(mode: SizeMode) -> f64 {
+    tab_bar_height(mode) - 4.0
+}
+
+/// `DMenu` 面板宽增量：紧凑 52 / 普通 60；`max(162, 文本 + extra)`。
+pub fn menu_width_extra(mode: SizeMode) -> f64 {
+    element(mode, 52.0, 60.0)
+}
+
+/// `DMenu` 项高：恒 32（探针：短菜单 162×48 = 2×8 padding + 32）。
+pub fn menu_item_height() -> f64 {
+    32.0
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +448,72 @@ pub fn message_action_height(mode: SizeMode) -> f64 {
 /// DToolTip 圆角（PM_FrameRadius）：6 / 8。
 pub fn tooltip_frame_radius(mode: SizeMode) -> f64 {
     frame_radius(mode)
+}
+
+// ---------------------------------------------------------------------------
+// 控件级尺寸（T59 探针 sizeHint 真值，DTK 6.7.47 + 本机 12pt 应用字体）
+// ---------------------------------------------------------------------------
+
+/// 本机应用字体行高：Source Han Sans SC 12pt（16px）→ `QFontMetrics::height()` = 24。
+pub const APP_FONT_LINE_HEIGHT: f64 = 24.0;
+
+/// QPushButton 横向内边距（宽 = 文本 advance + 2×padding）：紧凑 12 / 普通 14。
+pub fn push_button_h_padding(mode: SizeMode) -> f64 {
+    element(mode, 12.0, 14.0)
+}
+
+/// QPushButton 高 = `max(PM_ButtonMinimizedSize, 行高 + 4)`。
+///
+/// **关键真值（T59）**：`PM_ButtonMinimizedSize` 24/36 只是**最小高**，不是
+/// 按钮实际高度——16px 字体下 Qt sizeHint 是紧凑 **28** / 普通 36。
+pub fn push_button_height(mode: SizeMode, line_height: f64) -> f64 {
+    button_minimized_size(mode).max(line_height + 4.0)
+}
+
+/// QLineEdit / DLineEdit 高 = `max(PM_ButtonMinimizedSize, 行高 + 6)`：
+/// 16px 字体 → 紧凑 **30** / 普通 36（紧凑 24 同样只是最小高）。
+pub fn line_edit_height(mode: SizeMode, line_height: f64) -> f64 {
+    button_minimized_size(mode).max(line_height + 6.0)
+}
+
+/// DIconButton 外框 = `max(PM_ButtonMinimizedSize, iconSize + 12)`：
+/// icon 16 → 紧凑 28 / 普通 36；icon 32 → 44（两模式相同，最小值不再生效）。
+pub fn icon_button_size(mode: SizeMode, icon_size: f64) -> f64 {
+    button_minimized_size(mode).max(icon_size + 12.0)
+}
+
+/// DSpinBox 高 = 行编辑高 + 4：紧凑 34 / 普通 40。
+pub fn spin_box_height(mode: SizeMode, line_height: f64) -> f64 {
+    line_edit_height(mode, line_height) + 4.0
+}
+
+/// QProgressBar 高（200 宽探针）：有文本 40/36、无文本 16/12。
+///
+/// 高度随 `PM_SliderControlThickness`（24/20）整体 −4：文本态 = 厚度 + 16，
+/// 无文本态 = 厚度 − 8。
+pub fn progress_bar_height(mode: SizeMode, text_visible: bool) -> f64 {
+    let thickness = slider_control_thickness(mode);
+    if text_visible {
+        thickness + 16.0
+    } else {
+        thickness - 8.0
+    }
+}
+
+/// DSlider 行高（cross 轴）= `PM_SliderControlThickness + 8`：紧凑 28 / 普通 32。
+pub fn slider_row_height(mode: SizeMode) -> f64 {
+    slider_control_thickness(mode) + 8.0
+}
+
+/// DSwitchButton 外框 = 轨道 + 8（focusRect 预留）：紧凑 48×28 / 普通 58×32。
+pub fn switch_button_size(mode: SizeMode) -> (f64, f64) {
+    let (w, h) = switch_button_groove_size(mode);
+    (w + 8.0, h + 8.0)
+}
+
+/// DButtonBox 段内边距（段宽 = advance + 2×padding − 框边距）：紧凑 8 / 普通 10。
+pub fn button_box_segment_padding(mode: SizeMode) -> f64 {
+    element(mode, 8.0, 10.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -357,7 +609,7 @@ mod tests {
         assert_eq!(slider_handle_size(SizeMode::Compact), (16.0, 20.0));
         assert_eq!(slider_handle_size(SizeMode::Normal), (20.0, 24.0));
         assert_eq!(menu_button_indicator(SizeMode::Compact), 8.0);
-        assert_eq!(menu_button_indicator(SizeMode::Normal), 14.0);
+        assert_eq!(menu_button_indicator(SizeMode::Normal), 12.0);
         assert_eq!(floating_button_size(SizeMode::Compact), 42.0);
         assert_eq!(floating_button_size(SizeMode::Normal), 54.0);
     }
@@ -368,8 +620,34 @@ mod tests {
         for mode in both() {
             assert_eq!(top_level_window_radius(), 18.0);
             assert_eq!(contents_margins(), 10.0);
+            assert_eq!(contents_spacing(), 10.0);
             assert_eq!(focus_border_width(), 2.0);
             assert_eq!(focus_border_spacing(), 2.0);
+            assert_eq!(frame_margins(), 1.0);
+            assert_eq!(shadow_radius(), 0.0);
+            assert_eq!(shadow_h_offset(), 0.0);
+            assert_eq!(shadow_v_offset(), 1.0);
+            assert_eq!(indicator_size(), 16.0);
+            assert_eq!(slider_tickmark_offset(), 14.0);
+            assert_eq!(scrollbar_slider_min(), 36.0);
+            assert_eq!(line_edit_icon_pixel_size(), 20.0);
+            assert_eq!(line_edit_icon_margin(), 3.0);
+            assert_eq!(small_icon_size(), 14.0);
+            assert_eq!(button_icon_size(), 16.0);
+            assert_eq!(list_view_icon_size(), 24.0);
+            assert_eq!(icon_view_icon_size(), 32.0);
+            assert_eq!(toolbar_icon_size(), 16.0);
+            assert_eq!(button_margin(), 8.0);
+            assert_eq!(default_frame_width(), 1.0);
+            assert_eq!(menu_bar_item_spacing(), 6.0);
+            assert_eq!(menu_bar_h_margin(), 10.0);
+            assert_eq!(menu_bar_v_margin(), 6.0);
+            assert_eq!(menu_h_margin(), 0.0);
+            assert_eq!(menu_v_margin(), 8.0);
+            assert!(scroll_view_scrollbar_overlap());
+            assert_eq!(tab_bar_base_height(), 1.0);
+            assert_eq!(tab_bar_tab_overlap(), 0.0);
+            assert_eq!(menu_item_height(), 32.0);
             assert_eq!(icon_button_icon_size(), 12.0);
             assert_eq!(floating_button_icon_size(), 20.0);
             assert_eq!(floating_button_frame_margin(), 3.0);
@@ -379,6 +657,58 @@ mod tests {
             assert_eq!(titlebar_expand_button_size(), 48.0);
             assert_eq!(titlebar_icon_size(mode), titlebar_icon_size(mode));
         }
+    }
+
+    #[test]
+    fn sizemode_tab_and_menu_metrics_from_t59_probe() {
+        assert_eq!(tab_bar_h_space(SizeMode::Compact), 12.0);
+        assert_eq!(tab_bar_h_space(SizeMode::Normal), 16.0);
+        assert_eq!(tab_bar_v_space(SizeMode::Compact), 12.0);
+        assert_eq!(tab_bar_v_space(SizeMode::Normal), 16.0);
+        // 探针：`Tab 1`（advance 50）标签宽 96 / 100。
+        assert_eq!(tab_width_base(SizeMode::Compact), 46.0);
+        assert_eq!(tab_width_base(SizeMode::Normal), 50.0);
+        assert_eq!(tab_bar_height(SizeMode::Compact), 32.0);
+        assert_eq!(tab_bar_height(SizeMode::Normal), 40.0);
+        assert_eq!(tab_hit_height(SizeMode::Compact), 28.0);
+        assert_eq!(tab_hit_height(SizeMode::Normal), 36.0);
+        assert_eq!(menu_width_extra(SizeMode::Compact), 52.0);
+        assert_eq!(menu_width_extra(SizeMode::Normal), 60.0);
+    }
+
+    #[test]
+    fn sizemode_widget_level_heights_from_t59_probe() {
+        // T59 探针（DTK 6.7.47，16px 应用字体行高 24）：
+        // PM_ButtonMinimizedSize 24/36 只是最小高，实际控件高按各自内容公式。
+        let line = APP_FONT_LINE_HEIGHT;
+        assert_eq!(APP_FONT_LINE_HEIGHT, 24.0);
+        assert_eq!(push_button_height(SizeMode::Compact, line), 28.0);
+        assert_eq!(push_button_height(SizeMode::Normal, line), 36.0);
+        assert_eq!(push_button_h_padding(SizeMode::Compact), 12.0);
+        assert_eq!(push_button_h_padding(SizeMode::Normal), 14.0);
+        assert_eq!(line_edit_height(SizeMode::Compact, line), 30.0);
+        assert_eq!(line_edit_height(SizeMode::Normal, line), 36.0);
+        assert_eq!(icon_button_size(SizeMode::Compact, 16.0), 28.0);
+        assert_eq!(icon_button_size(SizeMode::Normal, 16.0), 36.0);
+        assert_eq!(icon_button_size(SizeMode::Compact, 32.0), 44.0);
+        assert_eq!(icon_button_size(SizeMode::Normal, 32.0), 44.0);
+        assert_eq!(spin_box_height(SizeMode::Compact, line), 34.0);
+        assert_eq!(spin_box_height(SizeMode::Normal, line), 40.0);
+        assert_eq!(progress_bar_height(SizeMode::Compact, true), 36.0);
+        assert_eq!(progress_bar_height(SizeMode::Normal, true), 40.0);
+        assert_eq!(progress_bar_height(SizeMode::Compact, false), 12.0);
+        assert_eq!(progress_bar_height(SizeMode::Normal, false), 16.0);
+        assert_eq!(slider_row_height(SizeMode::Compact), 28.0);
+        assert_eq!(slider_row_height(SizeMode::Normal), 32.0);
+        assert_eq!(switch_button_size(SizeMode::Compact), (48.0, 28.0));
+        assert_eq!(switch_button_size(SizeMode::Normal), (58.0, 32.0));
+        assert_eq!(button_box_segment_padding(SizeMode::Compact), 8.0);
+        assert_eq!(button_box_segment_padding(SizeMode::Normal), 10.0);
+        // 字体更大时最小高不再生效：行高 35 → 39（两模式相同）。
+        assert_eq!(push_button_height(SizeMode::Compact, 35.0), 39.0);
+        assert_eq!(push_button_height(SizeMode::Normal, 35.0), 39.0);
+        assert_eq!(line_edit_height(SizeMode::Compact, 35.0), 41.0);
+        assert_eq!(line_edit_height(SizeMode::Normal, 35.0), 41.0);
     }
 
     #[test]

@@ -6,22 +6,40 @@
 //! `CE_TabBarTab`/`PE_IndicatorTabClose`/`sizeFromContents(CT_TabBarTab)`）
 //! + 本机 DTK 6.7 oracle 实测（DTabBar 40 高、浅/深两套 grab）。
 //!
-//! 像素规格（oracle 实测 + 样式源码）：
+//! 像素规格（oracle 实测 + 样式源码，T46 复核）：
 //! - 标签条高 40；tab 命中矩形高 36（上下各 2）；绘制矩形 = 命中矩形左右各内缩
 //!   6、上下各内缩 1 → 34 高；圆角 PM_FrameRadius（普通 8 / 紧凑 6）。
 //! - 宽度 = 文本宽 + 50（无关闭钮）/ + 60（closable，多出 TabBar_TabMargin 10）；
-//!   图标再 +14 + 10（iconSize + Icon_Margins）。实测："标签一" 48→108、
-//!   "Tab 2" 40→100、"AB" 21→81（无关闭 50）。
+//!   图标再 +14(PM_SmallIconSize) + 10(Icon_Margins)。实测（16px 字体）：
+//!   "标签一" 48→108、"Tab 2" 40→100、"一个比较长的标签名称" 160→220、
+//!   带图标 "带图标" 48→132（+24）。
+//! - **字号 = 16px（12pt）**：DTabBar 不绑 DFontSizeManager，用应用默认字体
+//!   （oracle QFontInfo 实测 Source Han Sans SC 12pt/pixelSize 16/行高 24）。
+//!   T18 曾按 T6=14px 实现，导致所有标签窄 6px。
+//! - 文本布局（QTabBar + chameleon drawTabBarLabel + DTabBar::paintEvent）：
+//!   绘制矩形内的标签区 = 命中矩形左右各内缩 5（chameleon CE_TabBarTab 的
+//!   TabBar_TabMargin/2），再左右各内缩 8（PM_TabBarTabHSpace/2 = 2×radius/2）；
+//!   paint-local 文本区 = [8 + 图标增量, 宽−7)（drawItemText 的 rect 右移 1、
+//!   左移 1 后等价中心 +0.5px）。**DTabBar::paintEvent 强制 rightButtonSize 为空**
+//!   → 关闭钮不占文本区（文本始终在整条居中）。有图标时图标盒 14 在 paint-local
+//!   (7,9)（14 = PM_SmallIconSize；y = label 矩形整型中心 −7 = 9，比绘制矩形
+//!   居中高 1px），文本区左移到 26。
 //! - 选中底 Highlight、文字 HighlightedText；未选中底 ItemBackground
 //!   （黑 3% / 白 5%），hover 底 ObviousBackground（黑/白 10%）；文字
 //!   WindowText（α .7）。
-//! - 关闭钮：仅选中/hover 的标签显示（oracle 实测未选中标签无 ×）。
-//!   22×22 槽位（PM_TabCloseIndicatorWidth），居中绘制 17px 圆：浅色白圆
-//!   #FFF + 5% 黑描边 + X #536076；深色圆 #6E6E6E + 3% 白描边 + X #C0C6D4。
-//! - 添加钮：36×36（PM_ButtonMinimizedSize），底 Button（绘制内缩 1px 圆角 8），
-//!   加号 12px、前景 40%（实测 #868686 on #E5E5E5）。
+//! - 关闭钮：**仅当前（选中）标签显示**（DTabBar::updateCloseButtonVisible 只
+//!   setVisible(i == current)；chameleon 的 visible_close_button 也只认 selected，
+//!   hover 不算）。22×22 槽位（PM_TabCloseIndicatorWidth），位于命中矩形右缘
+//!   内缩 8（= 绘制矩形右缘内缩 3），居中绘制 17px 圆：浅色白圆 #FFF + 5% 黑
+//!   描边 + 5px X #536076；深色圆 #6D6D6D + X #C0C6D4。
+//! - 添加钮：DIconButton(SP_IncreaseElement) 36×36（PM_ButtonMinimizedSize）位于
+//!   标签末尾 +10（refreshSpacers addBtnL）、条内 y=2；chameleon
+//!   PE_PanelButtonCommand = 36×36 圆角 8 的 Light→Dark 竖向渐变
+//!   （浅 #E6E6E6→#E3E3E3 / 深 #484848→#414141）+ 1px FrameBorder；加号
+//!   button_add DCI 12×12（约 1.4px 笔、浅 α.34 / 深 α.60）。hover/press 不改底色。
 //! - 拖入反馈：全条遮罩 maskColor = rgba(0,0,255,125)（DTabBar topFullWidget）；
-//!   新插入标签闪烁 flashColor 同色：500ms × 3 次、透明度 1↔0 交替（startTabFlash）。
+//!   新插入标签闪烁 flashColor 同色：**填满命中矩形**（tab.rect，36 高、无圆角
+//!   ——不是绘制矩形），500ms × 3 次、透明度 1↔0 交替（startTabFlash）。
 //! - 移动：拖动超过 startDragDistance(10) 进入拖拽；插入位 = 指针位于 tab 中心
 //!   左侧 → 该下标，否则 +1（tabInsertIndexFromMouse）；释放即重排。本实现为
 //!   基础版：拖拽期按预览顺序即时让位，不做 Qt 的 floating movingTab 动画。
@@ -34,14 +52,16 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, font, hsla, px, rgba, Animation, AnimationExt as _, App, ClickEvent, ElementId, Entity,
-    Hsla, IntoElement, MouseButton, RenderOnce, SharedString, TextRun, Window,
+    div, font, hsla, linear_color_stop, linear_gradient, px, rgba, Animation, AnimationExt as _,
+    App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, RenderOnce, SharedString,
+    TextRun, Window,
 };
 
 use icons::DtkIcon;
-use theme::ActiveDtkTheme;
+use theme::palette::{ColorGroup, Role};
+use theme::{ActiveDtkTheme, SizeMode};
 
-use crate::buttons::{child_id, frame_radius_for, resolve_button_colors, BrushState, ButtonKind};
+use crate::buttons::{child_id, frame_radius_for};
 
 // ---------------------------------------------------------------------------
 // 规格常量（dtabbar.cpp + chameleonstyle.cpp + oracle 实测）
@@ -63,20 +83,40 @@ pub const TAB_WIDTH_BASE: f64 = 50.0;
 pub const TAB_CLOSE_EXTRA: f64 = 10.0;
 /// 关闭钮槽位（PM_TabCloseIndicatorWidth = TabBar_TabButtonSize = 22）。
 pub const TAB_CLOSE_SIZE: f64 = 22.0;
-/// 关闭钮圆直径（30px SVG 内 23px 圆按 22 槽缩放 ≈ 17）。
+/// 关闭钮圆直径（window-close_round 图标内圆按 22 槽缩放 ≈ 17）。
 pub const TAB_CLOSE_CIRCLE: f64 = 17.0;
+/// 关闭钮 X 笔画长度（图标 5×5 装进 17px 圆）。
+pub const TAB_CLOSE_X_SIZE: f64 = 4.0;
+/// 关闭钮 X 笔画宽度。
+pub const TAB_CLOSE_X_STROKE: f64 = 0.9;
 /// 关闭钮槽位距绘制矩形右缘。
 pub const TAB_CLOSE_RIGHT_MARGIN: f64 = 3.0;
-/// 标签图标尺寸（QTabBar 默认 iconSize 14）。
+/// 标签图标尺寸（QTabBar 默认 iconSize = PM_SmallIconSize 14）。
 pub const TAB_ICON_SIZE: f64 = 14.0;
-/// 图标与文本间距（Icon_Margins = 10）。
+/// 图标与文本间距（Icon_Margins = 10 用于宽度；标签内排版是 QTabBar 的固定 4）。
 pub const TAB_ICON_GAP: f64 = 10.0;
+/// 标签内图标与文本的实际间距（QCommonStylePrivate::tabLayout 的 +4）。
+pub const TAB_ICON_LABEL_GAP: f64 = 4.0;
+/// 图标盒在绘制矩形内的左边距（paint-local）。
+pub const TAB_ICON_LEFT: f64 = 7.0;
+/// 图标盒顶（paint-local，比垂直居中高 1px —— label 矩形整型中心 35 − 7）。
+pub const TAB_ICON_TOP: f64 = 9.0;
+/// 文本区左边距（paint-local，含 drawItemText 的 +1px 位移）。
+pub const TAB_TEXT_LEFT: f64 = 8.0;
+/// 文本区右边距（paint-local，不含 +1px → 与左边不对称，中心较几何中心 +0.5px）。
+pub const TAB_TEXT_RIGHT: f64 = 7.0;
 /// 添加钮边长（PM_ButtonMinimizedSize = 36）。
 pub const TAB_ADD_BUTTON_SIZE: f64 = 36.0;
 /// 添加钮前间距（refreshSpacers：addBtnL = 10）。
 pub const TAB_ADD_GAP: f64 = 10.0;
-/// 标签文字字号（DTK T6 = 14px，与 gallery 其他控件一致）。
-pub const TAB_FONT_SIZE: f64 = 14.0;
+/// 添加钮在条内的顶（36 高居中于 40 条）。
+pub const TAB_ADD_TOP: f64 = 2.0;
+/// 加号边长（DIconButton iconSize 12）。
+pub const TAB_ADD_PLUS_SIZE: f64 = 12.0;
+/// 加号笔画宽度（DCI button_add ≈1.4px）。
+pub const TAB_ADD_PLUS_STROKE: f64 = 1.3;
+/// 标签文字字号（应用默认字体 12pt = 16px，oracle QFontInfo 实测）。
+pub const TAB_FONT_SIZE: f64 = 16.0;
 /// 开始拖拽的位移阈值（QApplication::startDragDistance 典型值 10）。
 pub const TAB_DRAG_DISTANCE: f64 = 10.0;
 /// 闪烁单次时长（startTabFlash 500ms × loopCount 3）。
@@ -97,7 +137,12 @@ pub fn tab_mask_color() -> Hsla {
 
 /// 标签宽度：文本宽 + 基数 + closable 增量 + 图标增量。
 pub fn tab_width(text_width: f64, closable: bool, icon: bool) -> f64 {
-    let mut w = text_width.max(0.0) + TAB_WIDTH_BASE;
+    tab_width_for(SizeMode::Normal, text_width, closable, icon)
+}
+
+/// 尺寸模式版本的标签宽度（基数 = `PM_TabBarTabHSpace + 34`：46 / 50）。
+pub fn tab_width_for(mode: SizeMode, text_width: f64, closable: bool, icon: bool) -> f64 {
+    let mut w = text_width.max(0.0) + crate::sizemode::tab_width_base(mode);
     if closable {
         w += TAB_CLOSE_EXTRA;
     }
@@ -129,11 +174,16 @@ pub fn tab_index_at(x: f64, rects: &[(f64, f64)]) -> Option<usize> {
 
 /// 标签绘制矩形（相对 bar）：left/top/w/h。
 pub fn tab_paint_rect(rect: (f64, f64)) -> (f64, f64, f64, f64) {
+    tab_paint_rect_for(SizeMode::Normal, rect)
+}
+
+/// 尺寸模式版本的标签绘制矩形（命中高 36 / 28）。
+pub fn tab_paint_rect_for(mode: SizeMode, rect: (f64, f64)) -> (f64, f64, f64, f64) {
     (
         rect.0 + TAB_PAINT_INSET_X,
         TAB_HIT_TOP + TAB_PAINT_INSET_Y,
         (rect.1 - 2.0 * TAB_PAINT_INSET_X).max(0.0),
-        TAB_HIT_HEIGHT - 2.0 * TAB_PAINT_INSET_Y,
+        crate::sizemode::tab_hit_height(mode) - 2.0 * TAB_PAINT_INSET_Y,
     )
 }
 
@@ -144,9 +194,10 @@ pub fn tab_close_rect(paint: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
     (left, top, TAB_CLOSE_SIZE, TAB_CLOSE_SIZE)
 }
 
-/// 关闭钮是否显示（chameleon 样式 + oracle：仅选中或 hover 的标签显示）。
-pub fn tab_close_visible(closable: bool, selected: bool, hovered: bool) -> bool {
-    closable && (selected || hovered)
+/// 关闭钮是否显示：DTabBar::updateCloseButtonVisible 只对**当前标签**显示
+/// （chameleon 的 visible_close_button 也只认 selected；hover 不算）。
+pub fn tab_close_visible(closable: bool, selected: bool, _hovered: bool) -> bool {
+    closable && selected
 }
 
 /// 拖拽插入位（tabInsertIndexFromMouse）：位于 tab 中心左侧 → 该下标，否则 +1。
@@ -433,11 +484,18 @@ impl TabBarState {
 
     /// 按下标签：点到关闭钮则忽略（交给子元素），否则记录按下并立即选中。
     /// 返回是否真正进入按下态。
-    fn press_start(&mut self, index: usize, x: f64, window: &mut Window, closable: bool) -> bool {
-        let widths = self.measure_widths(window, closable);
+    fn press_start(
+        &mut self,
+        index: usize,
+        x: f64,
+        window: &mut Window,
+        closable: bool,
+        mode: SizeMode,
+    ) -> bool {
+        let widths = self.measure_widths(window, closable, mode);
         let rects = layout_tab_rects(&widths);
         if let Some(rect) = rects.get(index).copied() {
-            let paint = tab_paint_rect(rect);
+            let paint = tab_paint_rect_for(mode, rect);
             let close = tab_close_rect(paint);
             if tab_close_visible(closable, index == self.selected, self.hovered == Some(index))
                 && x >= close.0
@@ -458,7 +516,14 @@ impl TabBarState {
     }
 
     /// 拖动更新；返回拖拽预览是否变化（无按下/未超阈值时不动）。
-    fn drag_to(&mut self, x: f64, window: &mut Window, closable: bool, movable: bool) -> bool {
+    fn drag_to(
+        &mut self,
+        x: f64,
+        window: &mut Window,
+        closable: bool,
+        movable: bool,
+        mode: SizeMode,
+    ) -> bool {
         let Some(mut press) = self.press else {
             return false;
         };
@@ -470,7 +535,7 @@ impl TabBarState {
             press.dragging = true;
         }
         if press.dragging {
-            let rects = layout_tab_rects(&self.measure_widths(window, closable));
+            let rects = layout_tab_rects(&self.measure_widths(window, closable, mode));
             press.insert = tab_insert_index(x, &rects);
         }
         self.press = Some(press);
@@ -491,14 +556,29 @@ impl TabBarState {
         Some((press.index, to))
     }
 
-    fn measure_widths(&self, window: &mut Window, closable: bool) -> Vec<f64> {
-        self.tabs
+    fn measure_widths(&self, window: &mut Window, closable: bool, mode: SizeMode) -> Vec<f64> {
+        self.measure_layout(window, closable, mode).1
+    }
+
+    /// (文本 advance 宽, 标签宽) 列表——选中标签的近关闭钮文字渐变要用文本宽。
+    fn measure_layout(
+        &self,
+        window: &mut Window,
+        closable: bool,
+        mode: SizeMode,
+    ) -> (Vec<f64>, Vec<f64>) {
+        let texts: Vec<f64> = self
+            .tabs
             .iter()
-            .map(|t| {
-                let text = measure_text_width(window, &t.label, TAB_FONT_FAMILY, TAB_FONT_SIZE);
-                tab_width(text, closable, t.icon.is_some())
-            })
-            .collect()
+            .map(|t| measure_text_width(window, &t.label, TAB_FONT_FAMILY, TAB_FONT_SIZE))
+            .collect();
+        let widths = self
+            .tabs
+            .iter()
+            .zip(texts.iter())
+            .map(|(t, &text)| tab_width_for(mode, text, closable, t.icon.is_some()))
+            .collect();
+        (texts, widths)
     }
 }
 
@@ -593,7 +673,7 @@ impl RenderOnce for TabBar {
         let movable = self.movable;
 
         let snapshot = state.read(cx);
-        let widths = snapshot.measure_widths(window, closable);
+        let (text_widths, widths) = snapshot.measure_layout(window, closable, mode);
         let rects = layout_tab_rects(&widths);
         let tabs_end = rects.last().map(|r| r.0 + r.1).unwrap_or(0.0);
         let selected = snapshot.current();
@@ -617,15 +697,19 @@ impl RenderOnce for TabBar {
         let selected_bg = p.highlight().to_hsla();
         let normal_bg = p.item_background().to_hsla();
         let hover_bg = p.obvious_background().to_hsla();
-        let add_colors = (
-            resolve_button_colors(ButtonKind::Push, BrushState::Normal, &p, dark),
-            resolve_button_colors(ButtonKind::Push, BrushState::Hover, &p, dark),
-            resolve_button_colors(ButtonKind::Push, BrushState::Press, &p, dark),
+        // 添加钮 = DIconButton → chameleon PE_PanelButtonCommand：36×36 圆角 8 的
+        // Light→Dark 竖向渐变 + 1px FrameBorder（hover/press 不改色）。
+        let add_bg = linear_gradient(
+            180.0,
+            linear_color_stop(p.q(ColorGroup::Normal, Role::Light).to_hsla(), 0.0),
+            linear_color_stop(p.q(ColorGroup::Normal, Role::Dark).to_hsla(), 1.0),
         );
+        let add_border = p.frame_border().to_hsla();
+        // button_add DCI 的前景色 ≈ 60% 前景（oracle：浅底 #000 α.60 / 深底 #FFF α.60）。
         let plus_color = if dark {
-            rgba(0xFFFFFF66)
+            rgba(0xFFFFFF99)
         } else {
-            rgba(0x00000066)
+            rgba(0x00000099)
         };
         let close_circle = if dark {
             rgba(0x6E6E6EFF)
@@ -654,7 +738,7 @@ impl RenderOnce for TabBar {
         let mut tabs: Vec<gpui_kit::AnyElement> = Vec::new();
         for i in 0..tab_data.len() {
             let (x, w) = positions[i];
-            let (px_, py_, pw_, ph_) = tab_paint_rect((x, w));
+            let (px_, py_, pw_, ph_) = tab_paint_rect_for(mode, (x, w));
             let is_sel = selected == Some(i);
             let is_hover = hovered == Some(i);
             let is_dragged = drag.map(|p| p.index == i).unwrap_or(false);
@@ -699,25 +783,31 @@ impl RenderOnce for TabBar {
                 .when(is_dragged, |d| d.opacity(0.65))
                 .when(is_dragged, |d| d.border_1().border_color(selected_bg));
 
-            // 图标（绘制矩形左内边距 8，随文字色着色）
+            // 图标：box 14 @ paint-local (7,9)，用图标自身配色（Qt 直接 drawPixmap，
+            // 不做 SourceIn 着色——DCI folder 是彩色图标）。
             if let Some(icon) = icon {
-                let icon_color = if is_sel { selected_text } else { text_color };
                 el = el.child(
                     div()
                         .absolute()
-                        .left(px(8.))
-                        .top(px(((ph_ - TAB_ICON_SIZE) / 2.0) as f32))
-                        .child(icon.size(px(TAB_ICON_SIZE as f32)).color(icon_color)),
+                        .left(px(TAB_ICON_LEFT as f32))
+                        .top(px(TAB_ICON_TOP as f32))
+                        .child(icon.size(px(TAB_ICON_SIZE as f32))),
                 );
             }
 
-            // 文本：水平居中于 [绘制内边距 + 图标, 右内边距] 区域（Qt tabLayout+AlignCenter）
-            let text_left = 8.0 + if tab_data[i].1.is_some() { TAB_ICON_SIZE + 4.0 } else { 0.0 };
+            // 文本：居中于 [8(+图标 14+4), 宽−7)——DTabBar 把 rightButtonSize 清空，
+            // 关闭钮不占文本区；左右不对称复刻 drawItemText 的 +1px 位移。
+            let text_left = TAB_TEXT_LEFT
+                + if tab_data[i].1.is_some() {
+                    TAB_ICON_SIZE + TAB_ICON_LABEL_GAP
+                } else {
+                    0.0
+                };
             el = el.child(
                 div()
                     .absolute()
                     .left(px(text_left as f32))
-                    .right(px(8.))
+                    .right(px(TAB_TEXT_RIGHT as f32))
                     .top(px(0.))
                     .bottom(px(0.))
                     .flex()
@@ -730,13 +820,65 @@ impl RenderOnce for TabBar {
                     .child(label),
             );
 
-            // 关闭钮（选中/hover 显示；点击只关闭，不选中/不拖拽）
+            // 选中标签的文字渐变淡出（chameleon drawTabBarLabel selected 分支）：
+            // 文本右端靠近关闭钮时，从 stop−offset 处开始渐变到 α100，再从 stop
+            // 渐变到透明。背景是纯 Highlight → 用「Highlight 渐变覆层」精确等效
+            // （文字 α 衰减 ≡ 底色按同比例叠加）。
+            if is_sel && closable {
+                let tw = text_widths[i];
+                if tw > 0.0 {
+                    let text_x = text_left + (pw_ - TAB_TEXT_RIGHT - text_left - tw) / 2.0;
+                    let tr_right = pw_ - 8.0;
+                    let stop = (tr_right - TAB_CLOSE_SIZE - text_x - 5.0) / tw;
+                    let inked_right = text_x + tw - 1.0;
+                    if stop > 0.0 && stop < 1.0 && tr_right - TAB_CLOSE_SIZE < inked_right {
+                        // gpui 的 linear_gradient 只有两个停靠点 → 拆两段：
+                        // [stop−offset, stop] α0→α100、[stop, 文本右缘] α100→α255。
+                        let fade_start = text_x + (stop - 5.0 / tw).max(0.0) * tw;
+                        let fade_stop = text_x + stop * tw;
+                        let fade_end = text_x + tw;
+                        let mut bg0 = selected_bg;
+                        bg0.a = 0.0;
+                        let mut bg1 = selected_bg;
+                        bg1.a = 100.0 / 255.0;
+                        let h = (ph_ - 10.0) as f32;
+                        el = el.child(
+                            div()
+                                .absolute()
+                                .left(px(fade_start as f32))
+                                .top(px(5.))
+                                .w(px((fade_stop - fade_start).max(0.001) as f32))
+                                .h(px(h))
+                                .bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(bg0, 0.0),
+                                    linear_color_stop(bg1, 1.0),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(fade_stop as f32))
+                                .top(px(5.))
+                                .w(px((fade_end - fade_stop).max(0.001) as f32))
+                                .h(px(h))
+                                .bg(linear_gradient(
+                                    90.0,
+                                    linear_color_stop(bg1, 0.0),
+                                    linear_color_stop(selected_bg, 1.0),
+                                )),
+                        );
+                    }
+                }
+            }
+
+            // 关闭钮（仅选中标签显示；点击只关闭，不选中/不拖拽）
             if show_close {
                 let circle_inset = (TAB_CLOSE_SIZE - TAB_CLOSE_CIRCLE) / 2.0;
                 let close_left =
                     pw_ - TAB_CLOSE_RIGHT_MARGIN - TAB_CLOSE_SIZE + circle_inset;
                 let close_top = (ph_ - TAB_CLOSE_SIZE) / 2.0 + circle_inset;
-                let glyph = px((TAB_CLOSE_CIRCLE * 0.42) as f32);
+                let glyph = px(TAB_CLOSE_X_SIZE as f32);
                 el = el.child(
                     div()
                         .id(child_id(&id, SharedString::from(format!("close-{i}"))))
@@ -774,8 +916,9 @@ impl RenderOnce for TabBar {
                                             let (x0, y0) = (bounds.origin.x, bounds.origin.y);
                                             let (x1, y1) =
                                                 (bounds.origin.x + glyph, bounds.origin.y + glyph);
-                                            let mut path =
-                                                gpui_kit::PathBuilder::stroke(px(1.3));
+                                            let mut path = gpui_kit::PathBuilder::stroke(px(
+                                                TAB_CLOSE_X_STROKE as f32,
+                                            ));
                                             path.move_to(gpui_kit::point(x0, y0));
                                             path.line_to(gpui_kit::point(x1, y1));
                                             path.move_to(gpui_kit::point(x1, y0));
@@ -792,51 +935,55 @@ impl RenderOnce for TabBar {
                 );
             }
 
-            // 闪烁覆盖（startTabFlash：500ms×3 三角波；按代次重放）
-            if let Some(flash) = flash.filter(|f| f.index == i) {
-                let generation = flash.generation;
-                el = el.child(
-                    div()
-                        .absolute()
-                        .left(px(0.))
-                        .top(px(0.))
-                        .w_full()
-                        .h_full()
-                        .bg(tab_mask_color())
-                        .with_animation(
-                            child_id(&id, SharedString::from(format!("flash-{generation}"))),
-                            Animation::new(Duration::from_millis(TAB_FLASH_MS)),
-                            |el, t| el.opacity(flash_opacity(t)),
-                        ),
-                );
-            }
-
             tabs.push(el.into_any_element());
         }
 
-        // ---- 添加钮
+        // ---- 闪烁覆盖：Qt 是 p.fillRect(tab.rect)（命中矩形 36 高、无圆角、
+        // 不被标签圆角裁切）→ 作为独立层叠在标签之上。
+        let mut flashes: Vec<gpui_kit::AnyElement> = Vec::new();
+        if let Some(f) = flash {
+            if let Some(&(fx, fw)) = positions.get(f.index) {
+                flashes.push(
+                    div()
+                        .absolute()
+                        .left(px(fx as f32))
+                        .top(px(TAB_HIT_TOP as f32))
+                        .w(px(fw as f32))
+                        .h(px(crate::sizemode::tab_hit_height(mode) as f32))
+                        .bg(tab_mask_color())
+                        .with_animation(
+                            child_id(&id, SharedString::from(format!("flash-{}", f.generation))),
+                            Animation::new(Duration::from_millis(TAB_FLASH_MS)),
+                            |el, t| el.opacity(flash_opacity(t)),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        // ---- 添加钮：36×36 @ (tabs_end + 10, 2)，圆角 8 的 Light→Dark 渐变 +
+        // 1px FrameBorder（chameleon PE_PanelButtonCommand；hover/press 不改底色）。
         let mut add: Option<gpui_kit::AnyElement> = None;
         if self.add_button {
             let add_x = tabs_end + TAB_ADD_GAP;
-            let (normal, hover, press) = add_colors;
             let state_add = state.clone();
             let on_add = self.on_add.clone();
             add = Some(
                 div()
                     .id(child_id(&id, "add"))
                     .absolute()
-                    .left(px((add_x + 1.0) as f32))
-                    .top(px((TAB_HIT_TOP + 1.0) as f32))
-                    .w(px((TAB_ADD_BUTTON_SIZE - 2.0) as f32))
-                    .h(px((TAB_ADD_BUTTON_SIZE - 2.0) as f32))
+                    .left(px(add_x as f32))
+                    .top(px(TAB_ADD_TOP as f32))
+                    .w(px(TAB_ADD_BUTTON_SIZE as f32))
+                    .h(px(TAB_ADD_BUTTON_SIZE as f32))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(px(radius as f32))
+                    .border_1()
+                    .border_color(add_border)
+                    .bg(add_bg.clone())
                     .cursor_pointer()
-                    .bg(normal.bg)
-                    .hover(move |s| s.bg(hover.bg))
-                    .active(move |s| s.bg(press.bg))
                     .on_click(move |_: &ClickEvent, window, cx| {
                         if let Some(cb) = on_add.as_ref() {
                             cb(window, cx);
@@ -850,30 +997,27 @@ impl RenderOnce for TabBar {
                         }
                     })
                     .child(
-                        div()
-                            .relative()
-                            .w(px(12.))
-                            .h(px(12.))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(0.))
-                                    .top(px(5.))
-                                    .w(px(12.))
-                                    .h(px(2.))
-                                    .rounded(px(1.))
-                                    .bg(plus_color),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(5.))
-                                    .top(px(0.))
-                                    .w(px(2.))
-                                    .h(px(12.))
-                                    .rounded(px(1.))
-                                    .bg(plus_color),
-                            ),
+                        gpui_kit::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let x = bounds.origin.x;
+                                let y = bounds.origin.y;
+                                let mid = px((TAB_ADD_PLUS_SIZE / 2.0) as f32);
+                                let size = px(TAB_ADD_PLUS_SIZE as f32);
+                                let mut path = gpui_kit::PathBuilder::stroke(px(
+                                    TAB_ADD_PLUS_STROKE as f32,
+                                ));
+                                path.move_to(gpui_kit::point(x, y + mid));
+                                path.line_to(gpui_kit::point(x + size, y + mid));
+                                path.move_to(gpui_kit::point(x + mid, y));
+                                path.line_to(gpui_kit::point(x + mid, y + size));
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, plus_color);
+                                }
+                            },
+                        )
+                        .w(px(TAB_ADD_PLUS_SIZE as f32))
+                        .h(px(TAB_ADD_PLUS_SIZE as f32)),
                     )
                     .into_any_element(),
             );
@@ -892,11 +1036,10 @@ impl RenderOnce for TabBar {
         div()
             .id(id)
             .relative()
-            .h(px(TAB_BAR_HEIGHT as f32))
+            .h(px(crate::sizemode::tab_bar_height(mode) as f32))
             .w_full()
             .bg(p.window().to_hsla())
             .overflow_hidden()
-            .rounded(px(radius as f32))
             .text_size(px(TAB_FONT_SIZE as f32))
             .font_family(TAB_FONT_FAMILY)
             .child(
@@ -921,15 +1064,15 @@ impl RenderOnce for TabBar {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 let x = state_down.read(cx).local_x(f32::from(event.position.x));
                 let y = state_down.read(cx).local_y(f32::from(event.position.y));
-                if y < TAB_HIT_TOP || y > TAB_HIT_TOP + TAB_HIT_HEIGHT {
+                if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
                 }
-                let widths = state_down.read(cx).measure_widths(window, closable);
+                let widths = state_down.read(cx).measure_widths(window, closable, mode);
                 let rects = layout_tab_rects(&widths);
                 if let Some(i) = tab_index_at(x, &rects) {
                     let prev = state_down.read(cx).selected;
                     let started = state_down.update(cx, |s, cx| {
-                        let started = s.press_start(i, x, window, closable);
+                        let started = s.press_start(i, x, window, closable, mode);
                         if started {
                             cx.notify();
                         }
@@ -947,7 +1090,7 @@ impl RenderOnce for TabBar {
             .on_mouse_move(move |event, window, cx| {
                 let x = state_move.read(cx).local_x(f32::from(event.position.x));
                 state_move.update(cx, |s, cx| {
-                    if s.drag_to(x, window, closable, movable) {
+                    if s.drag_to(x, window, closable, movable, mode) {
                         cx.notify();
                     }
                 });
@@ -981,6 +1124,7 @@ impl RenderOnce for TabBar {
                 }
             })
             .children(tabs)
+            .children(flashes)
             .children(add)
             .when(mask, |d| {
                 d.child(
@@ -1021,6 +1165,19 @@ mod tests {
     }
 
     #[test]
+    fn tabbar_compact_metrics_from_t59_probe() {
+        // T59 探针：`Tab 1`（advance 50）标签 100×36（普通）/ 96×28（紧凑）。
+        assert_eq!(tab_width_for(SizeMode::Normal, 50.0, false, false), 100.0);
+        assert_eq!(tab_width_for(SizeMode::Compact, 50.0, false, false), 96.0);
+        // 绘制矩形：左右内缩 6、顶部 2+1、高 = 命中高 −2（34 / 26）。
+        assert_eq!(tab_paint_rect_for(SizeMode::Normal, (0.0, 100.0)), (6.0, 3.0, 88.0, 34.0));
+        assert_eq!(tab_paint_rect_for(SizeMode::Compact, (0.0, 96.0)), (6.0, 3.0, 84.0, 26.0));
+        // 条高 40 / 32、命中高 36 / 28。
+        assert_eq!(crate::sizemode::tab_bar_height(SizeMode::Normal), 40.0);
+        assert_eq!(crate::sizemode::tab_bar_height(SizeMode::Compact), 32.0);
+    }
+
+    #[test]
     fn tabbar_layout_hit_test() {
         let rects = layout_tab_rects(&[108.0, 100.0, 220.0]);
         assert_eq!(rects, vec![(0.0, 108.0), (108.0, 100.0), (208.0, 220.0)]);
@@ -1045,9 +1202,11 @@ mod tests {
 
     #[test]
     fn tabbar_close_visibility() {
+        // DTabBar::updateCloseButtonVisible：只有当前（选中）标签显示关闭钮，
+        // hover 不算（T46 oracle 复核）。
         assert!(!tab_close_visible(false, true, true));
         assert!(tab_close_visible(true, true, false));
-        assert!(tab_close_visible(true, false, true));
+        assert!(!tab_close_visible(true, false, true));
         assert!(!tab_close_visible(true, false, false));
     }
 

@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, linear_color_stop, linear_gradient, point, px, Animation, AnimationExt as _,
+    canvas, div, point, px, Animation, AnimationExt as _,
     AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, PathBuilder, RenderOnce,
     SharedString, Window,
 };
@@ -127,9 +127,10 @@ pub fn water_box_shadow() -> gpui_kit::BoxShadow {
     }
 }
 
-/// 水面 y（控件局部坐标）：`(100 − value − 10) * h / 100`（dwaterprogress.cpp）。
+/// 水面 y（控件局部坐标，整数像素）：`(100 − value − 10) * h / 100`
+/// （dwaterprogress.cpp 是 int 运算，负数向零截断：h=120/value=99 → −10，不是 −10.8）。
 pub fn water_level_y(h: f64, value: i32) -> f64 {
-    (100.0 - value as f64 - 10.0) * h / 100.0
+    (((100 - value - 10) * h as i32) / 100) as f64
 }
 
 /// 水波贴图尺寸（500% 宽 × 110% 高）。
@@ -152,17 +153,45 @@ pub fn water_back_offset(t: f64, w: f64) -> f64 {
     (WATER_BACK_SPEED * w * t) % period
 }
 
-/// 气泡 y 偏移（百分比，0..value）：25×ySpeed %/s 上浮，越过 value 归零。
+/// 气泡 y 偏移（百分比，0..value）。Qt 定时器每次 tick：
+/// `yOffset += speed·ySpeed; if (yOffset > value) yOffset = 0;`
+/// （不是取模——越过 value 时直接清零，会丢掉溢出量）。速度 = 25 /(1000/33) %/tick。
 pub fn water_pop_y(t: f64, value: i32, y_speed: f64) -> f64 {
     if value <= 0 {
         return 0.0;
     }
-    (WATER_POP_SPEED * y_speed * t) % (value as f64)
+    let inc = WATER_POP_SPEED / (1000.0 / WATER_TIMER_MS) * y_speed;
+    // elapsed 恒为 33ms 的整数倍；round 避免 2.046s×1000/33 = 61.999… 的浮点截断。
+    let ticks = ((t * 1000.0) / WATER_TIMER_MS).round().max(0.0) as u64;
+    // 找到第一次清零的 tick 数（此后从 0 精确重复），再取 ticks 的余数。
+    let mut y = 0.0;
+    let mut period = 0u64;
+    loop {
+        y += inc;
+        period += 1;
+        if y > value as f64 {
+            break;
+        }
+        if period > 1_000_000 {
+            // 防御：value 极大时（不现实）退化为直接累加。
+            break;
+        }
+    }
+    let n = if period > 0 { ticks % period } else { ticks };
+    let mut y = 0.0;
+    for _ in 0..n {
+        y += inc;
+        if y > value as f64 {
+            y = 0.0;
+        }
+    }
+    y
 }
 
-/// 气泡 x 偏移（百分比）：`sin((y/100)·2π)·18·xSpeed + 50`。
+/// 气泡 x 偏移（百分比）：`qSin((y/100)·2·3.14)·18·xSpeed + 50`。
+/// 注意 Qt 源码写死的是 **3.14**（不是 M_PI）——虽只差 0.05%，仍按原值复刻。
 pub fn water_pop_x(y_offset: f64, x_speed: f64) -> f64 {
-    ((y_offset / 100.0) * 2.0 * PI).sin() * 18.0 * x_speed + 50.0
+    ((y_offset / 100.0) * 2.0 * 3.14).sin() * 18.0 * x_speed + 50.0
 }
 
 /// 气泡颜色：`QColor(255, 255, 255, 255 * 0.3)`（int alpha 截断为 76）。
@@ -170,18 +199,30 @@ pub fn water_pop_color() -> DtkColor {
     DtkColor::from_rgba8(255, 255, 255, 76)
 }
 
-/// 数字字号：value==100 → 35% h，否则 40% h。
+/// 数字字号：value==100 → `h*35/100`，否则 `h*40/100`（Qt int 运算）。
 pub fn water_text_font(h: f64, value: i32) -> f64 {
+    let hi = h as i32;
     if value == 100 {
-        h * 0.35
+        ((hi * 35) / 100) as f64
     } else {
-        h * 0.40
+        ((hi * 40) / 100) as f64
     }
 }
 
-/// `%` 字号：数字字号的一半。
+/// `%` 字号：数字字号的整数一半（`font.pixelSize() / 2`）。
 pub fn water_percent_font(h: f64, value: i32) -> f64 {
-    water_text_font(h, value) / 2.0
+    (water_text_font(h, value) as i32 / 2) as f64
+}
+
+/// 数字行高（Qt `QFontMetrics::size(TextSingleLine)` 的高度）。
+/// Noto Sans CJK SC 实测：px60→88、px48→70、px35→52（≈ 1.46em）。
+fn water_line_height(px: f64) -> f64 {
+    (px * 1.46).round()
+}
+
+/// 字体 descent（Noto Sans CJK SC 实测 ≈ 0.29em：px60→17、px48→14、px30→9）。
+fn water_descent(px: f64) -> f64 {
+    (px * 0.29).round()
 }
 
 // ---------------------------------------------------------------------------
@@ -405,6 +446,14 @@ pub fn tick_offsets(direction: TickDirection, len: f64, t: f64) -> (f64, f64) {
     (primary, primary - sign * len)
 }
 
+/// 一帧的实际整数位移（主副本, 副副本）。Qt 的动画值是 QPoint：每帧
+/// `qRound` 吸附到整数像素，副副本恒落后一个 len（整数值）。
+pub fn tick_frame_offsets(direction: TickDirection, len: f64, t: f64) -> (f64, f64) {
+    let (p, _) = tick_offsets(direction, len, t);
+    let p = p.round();
+    (p, p - direction.sign() * len)
+}
+
 // ---------------------------------------------------------------------------
 // 水波绘制
 // ---------------------------------------------------------------------------
@@ -504,6 +553,47 @@ fn push_pop(
         }
     }
     b.close();
+}
+
+/// 水波渐变底：Qt 的 `QLinearGradient((w/2,0)→(w/2,h))` #1F08FF(α1) → #50FFF7(α0.28)，
+/// 端点按**预乘**插值；这里逐 2px 带算出「渐变合成到窗口底」的不透明实色并填满椭圆
+/// （后续水波层覆盖其下半部）。逐带实色同时避开 gpui 渐变着色器的色彩空间 bug。
+fn paint_water_gradient(window: &mut Window, ox: f64, oy: f64, w: f64, h: f64, bg: Hsla) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let rgb = bg.to_rgb();
+    let (bg_r, bg_g, bg_b) = (rgb.r as f64 * 255.0, rgb.g as f64 * 255.0, rgb.b as f64 * 255.0);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let (rx, ry) = (w / 2.0, h / 2.0);
+    let half_width = |y: f64| -> f64 {
+        let dy = (y - cy) / ry;
+        rx * (1.0 - dy * dy).max(0.0).sqrt()
+    };
+    let band = 2.0;
+    let mut y0 = 0.0;
+    while y0 < h {
+        let y1 = (y0 + band).min(h);
+        let t = (((y0 + y1) / 2.0) / h).clamp(0.0, 1.0);
+        let a = 1.0 - 0.72 * t;
+        let (r, g, b) = (
+            31.0 - 8.6 * t + bg_r * (1.0 - a),
+            8.0 + 63.4 * t + bg_g * (1.0 - a),
+            255.0 - 185.84 * t + bg_b * (1.0 - a),
+        );
+        let color = DtkColor::from_rgba8(r.round() as u8, g.round() as u8, b.round() as u8, 255).to_hsla();
+        let (h0, h1) = (half_width(y0), half_width(y1));
+        let mut path = PathBuilder::fill();
+        path.move_to(point(px((ox + cx - h0) as f32), px((oy + y0) as f32)));
+        path.line_to(point(px((ox + cx + h0) as f32), px((oy + y0) as f32)));
+        path.line_to(point(px((ox + cx + h1) as f32), px((oy + y1) as f32)));
+        path.line_to(point(px((ox + cx - h1) as f32), px((oy + y1) as f32)));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+        y0 = y1;
+    }
 }
 
 /// `WaterProgressState`：水波进度状态（value / 文本可见 / 是否运行 / 已运行毫秒）。
@@ -625,11 +715,15 @@ pub fn water_progress(
     let value = s.value;
     let elapsed = s.elapsed_ms / 1000.0;
     let text_visible = s.text_visible;
+    // Qt 的绘制全在 int 尺寸的 QImage 上进行（devicePixelRatio=1）。
+    let (wi, hi) = (width as i32, height as i32);
+    let (wf, hf) = (wi as f64, hi as f64);
 
-    let (wave_w, wave_h) = water_image_size(width, height);
-    let level_y = water_level_y(height, value);
-    let front_x = water_front_offset(elapsed, width);
-    let back_x = water_back_offset(elapsed, width);
+    let (wave_w, wave_h) = water_image_size(wf, hf);
+    let level_y = water_level_y(hf, value);
+    // Qt `drawImage(static_cast<int>(offset), yOffset, …)`：向零截断。
+    let front_x = water_front_offset(elapsed, wf).trunc();
+    let back_x = water_back_offset(elapsed, wf).trunc();
     let show_text = text_visible && value >= 0;
 
     let pops: Vec<(f64, f64, f64, f64)> = if value > 30 {
@@ -638,97 +732,105 @@ pub fn water_progress(
             .map(|&(size, xs, ys)| {
                 let y = water_pop_y(elapsed, value, ys);
                 let x = water_pop_x(y, xs);
-                let px_center = x / 100.0 * width;
-                let py_center = (100.0 - y) / 100.0 * height;
-                (px_center, py_center, size / 100.0 * width, size / 100.0 * height)
+                // Qt `addEllipse(xOffset·w/100, (100−yOffset)·h/100, size·w/100, size·h/100)`
+                // 的 x/y 是**左上角** → 中心各加 size/2。
+                let center_x = (x + size / 2.0) / 100.0 * wf;
+                let center_y = (100.0 - y + size / 2.0) / 100.0 * hf;
+                (
+                    center_x,
+                    center_y,
+                    size / 200.0 * wf,
+                    size / 200.0 * hf,
+                )
             })
             .collect()
     } else {
         Vec::new()
     };
 
-    let gradient = linear_gradient(
-        180.0,
-        linear_color_stop(water_gradient_start().to_hsla(), 0.0),
-        linear_color_stop(water_gradient_end().to_hsla(), 1.0),
-    );
     let back_color = water_wave_color(dark, false).to_hsla();
     let front_color = water_wave_color(dark, true).to_hsla();
     let pop_color = water_pop_color().to_hsla();
 
-    // 数字与 %（value==100 只画数字，水平居中）。
-    let font = water_text_font(height, value);
-    let percent_font = water_percent_font(height, value);
+    // 数字与 %：复刻 dwaterprogress.cpp 的 QRect 盒（含 QRect 整数中心语义——
+    // 四周夹到椭圆内的文本布局）。
+    let font = water_text_font(hf, value);
+    let percent_font = water_percent_font(hf, value);
     let text_color = Hsla::from(gpui_kit::white());
+    let window_bg = cx.dtk_palette().window().to_hsla();
     let text_layer = if show_text {
         let label = value.to_string();
-        if value == 100 {
+        let (num_w, num_h, num_left, num_top) = if value == 100 {
+            // actual_width = max(fontTextSize.width(), 60% w)，actual_height = max(h, 35% h)
+            let w_box = ((wi * 60) / 100).max((font * 0.56 * label.len() as f64).round() as i32);
+            let h_box = water_line_height(font).max(((hi * 35) / 100) as f64) as i32;
+            (
+                w_box,
+                h_box,
+                wi / 2 - (w_box - 1) / 2,
+                hi / 2 - (h_box - 1) / 2,
+            )
+        } else {
+            // rectValue.moveLeft(rect.left() + rect.width()*0.45*0.5)（int 截断）
+            let w_box = ((wi * 45) / 100).max((font * 0.56 * label.len() as f64).round() as i32);
+            let h_box = water_line_height(font).max(((hi * 40) / 100) as f64) as i32;
+            (w_box, h_box, (wi as f64 * 0.225) as i32, hi / 2 - (h_box - 1) / 2)
+        };
+        let pct = if value == 100 {
+            div().into_any_element()
+        } else {
+            let ratio_px = percent_font;
+            let box_w = (wi * 20) / 100 + 1;
+            let box_h = water_line_height(ratio_px).max(((hi * 20) / 100) as f64) as i32;
+            let desc_diff = water_descent(font) - water_descent(ratio_px);
+            let num_bottom = num_top + num_h - 1;
+            let left = num_left + num_w - 1;
+            let top = num_bottom - desc_diff as i32 - box_h;
             div()
                 .absolute()
-                .inset_0()
+                .left(px(left as f32))
+                .top(px(top as f32))
+                .w(px(box_w as f32))
+                .h(px(box_h as f32))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .w(px((width * 0.6) as f32))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(font as f32))
-                        .text_color(text_color)
-                        .child(SharedString::from(label)),
-                )
+                .text_size(px(ratio_px as f32))
+                .text_color(text_color)
+                .child(SharedString::from("%"))
                 .into_any_element()
-        } else {
-            // 数字框左缘 22.5% w、宽 45% w；% 框宽 20% w 紧贴其右。
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .child(
-                    div()
-                        .absolute()
-                        .left(px((width * 0.225) as f32))
-                        .w(px((width * 0.45) as f32))
-                        .h(px((height * 0.9) as f32))
-                        .top(px((height * 0.05) as f32))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(font as f32))
-                        .text_color(text_color)
-                        .child(SharedString::from(label)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px((width * 0.675) as f32))
-                        .w(px((width * 0.2) as f32))
-                        .top(px((height * 0.5 - percent_font * 0.25) as f32))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(percent_font as f32))
-                        .text_color(text_color)
-                        .child(SharedString::from("%")),
-                )
-                .into_any_element()
-        }
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(num_left as f32))
+                    .top(px(num_top as f32))
+                    .w(px(num_w as f32))
+                    .h(px(num_h as f32))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(font as f32))
+                    .text_color(text_color)
+                    .child(SharedString::from(label)),
+            )
+            .child(pct)
+            .into_any_element()
     } else {
         div().into_any_element()
     };
 
-    let size = (width, height);
+    let size = (wf, hf);
     div()
         .relative()
-        .w(px(width as f32))
-        .h(px(height as f32))
+        .w(px(wf as f32))
+        .h(px(hf as f32))
         .flex_shrink_0()
         .rounded_full()
         .shadow(vec![water_box_shadow()])
-        .bg(gradient)
         .child(
             canvas(
                 |_, _, _| (),
@@ -736,6 +838,12 @@ pub fn water_progress(
                     let ox = f32::from(bounds.origin.x) as f64;
                     let oy = f32::from(bounds.origin.y) as f64;
                     let (w, h) = size;
+
+                    // 渐变底：Qt 的 QLinearGradient 对半透明端点按**预乘**插值
+                    // （T53 实测 y=20 → (53,40,254)），且整张水波图只被椭圆遮罩
+                    // 裁切一次。这里用逐带实色（合成到窗口底色）复刻：单一路径
+                    // 光栅化 = 单一 AA，避免 div 圆角 + 遮罩路径双重 AA。
+                    paint_water_gradient(window, ox, oy, w, h, window_bg);
 
                     let mut back = PathBuilder::fill();
                     push_water_layer(&mut back, ox, oy, w, h, back_x, wave_w, wave_h, level_y);
@@ -751,7 +859,8 @@ pub fn water_progress(
 
                     for &(cx_px, cy_px, rw, rh) in &pops {
                         let mut pop = PathBuilder::fill();
-                        push_pop(&mut pop, ox, oy, w, h, (cx_px, cy_px), (rw / 2.0, rh / 2.0));
+                        // rw/rh 已是半径（size/200·w）。
+                        push_pop(&mut pop, ox, oy, w, h, (cx_px, cy_px), (rw, rh));
                         if let Ok(path) = pop.build() {
                             window.paint_path(path, pop_color);
                         }
@@ -815,7 +924,21 @@ fn push_ellipse_arc(
     }
 }
 
-/// 追加一个圆环扇区（外弧 → 内弧反向 → 闭合；平头端）。
+/// 圆环在某角度处的单位切线（`dir` 为扫掠方向 +1/−1；虚线参数按 rx/ry 求导）。
+fn ring_tangent(rx: f64, ry: f64, deg: f64, dir: f64) -> (f64, f64) {
+    let a = deg.to_radians();
+    let (s, c) = a.sin_cos();
+    let (tx, ty) = (-rx * s, ry * c);
+    let len = (tx * tx + ty * ty).sqrt();
+    if len <= 0.0 {
+        return (0.0, 0.0);
+    }
+    (dir * tx / len, dir * ty / len)
+}
+
+/// 追加一个圆环扇区（外弧 → 内弧反向 → 闭合），两端按 Qt `QPen` 默认
+/// **SquareCap** 沿切线各伸出 `lineWidth/2`（T53 实测：DCircleProgress 的前景/背景
+/// 弧在共享端点处互相覆盖约一个笔宽，形成暗带；平头会让端点少画半笔）。
 #[allow(clippy::too_many_arguments)]
 fn push_ring(
     b: &mut PathBuilder,
@@ -836,13 +959,36 @@ fn push_ring(
     }
     let sweep = sweep_deg.clamp(-360.0, 360.0);
     let end_deg = start_deg + sweep;
+    let dir = sweep.signum();
+    let cap = half.max(0.0);
+    let outer_at = |deg: f64| {
+        let a = deg.to_radians();
+        (ox + cx + rx_o * a.cos(), oy + cy + ry_o * a.sin())
+    };
+    let inner_at = |deg: f64| {
+        let a = deg.to_radians();
+        (ox + cx + rx_i * a.cos(), oy + cy + ry_i * a.sin())
+    };
     push_ellipse_arc(b, ox, oy, cx, cy, rx_o, ry_o, start_deg, sweep, true);
-    let a1 = end_deg.to_radians();
-    b.line_to(point(
-        px((ox + cx + rx_i * a1.cos()) as f32),
-        px((oy + cy + ry_i * a1.sin()) as f32),
-    ));
+    // 终点方帽：外角 → 内角（沿扫掠方向伸出 half）。
+    if cap > 0.0 {
+        let (tx, ty) = ring_tangent(rx, ry, end_deg, dir);
+        let (x0, y0) = outer_at(end_deg);
+        let (x1, y1) = inner_at(end_deg);
+        b.line_to(point(px((x0 + tx * cap) as f32), px((y0 + ty * cap) as f32)));
+        b.line_to(point(px((x1 + tx * cap) as f32), px((y1 + ty * cap) as f32)));
+    }
+    let (xi, yi) = inner_at(end_deg);
+    b.line_to(point(px(xi as f32), px(yi as f32)));
     push_ellipse_arc(b, ox, oy, cx, cy, rx_i, ry_i, end_deg, -sweep, false);
+    // 起点方帽：内角 → 外角（沿反向切线伸出 half）。
+    if cap > 0.0 {
+        let (tx, ty) = ring_tangent(rx, ry, start_deg, -dir);
+        let (x0, y0) = inner_at(start_deg);
+        let (x1, y1) = outer_at(start_deg);
+        b.line_to(point(px((x0 + tx * cap) as f32), px((y0 + ty * cap) as f32)));
+        b.line_to(point(px((x1 + tx * cap) as f32), px((y1 + ty * cap) as f32)));
+    }
     b.close();
 }
 
@@ -1032,6 +1178,8 @@ pub struct TickEffect<F: Fn() -> AnyElement + 'static> {
     direction: TickDirection,
     speed: f64,
     playing: bool,
+    phase: Option<f64>,
+    content_length: Option<f64>,
     content: F,
 }
 
@@ -1044,6 +1192,8 @@ impl<F: Fn() -> AnyElement + 'static> TickEffect<F> {
             direction: TickDirection::LeftToRight,
             speed: TICK_DEFAULT_SPEED,
             playing: true,
+            phase: None,
+            content_length: None,
             content,
         }
     }
@@ -1069,31 +1219,52 @@ impl<F: Fn() -> AnyElement + 'static> TickEffect<F> {
         self.playing = playing;
         self
     }
+
+    /// 固定相位 `t∈[0,1]`（不播放动画），用于可复现回归截图。
+    pub fn phase(mut self, t: f64) -> Self {
+        self.phase = Some(t);
+        self
+    }
+
+    /// 内容沿滚动轴的自然长度（Qt `content->width()/height()`）。
+    ///
+    /// DTK 的 DTickEffect 作用于内容 widget：动画从 0 走到内容长度，两份
+    /// 内容快照相距一个内容长度。内容比视口宽时必须显式给出（如 MPRIS
+    /// 长标题），否则会按视口宽度截断、两份副本在接缝处重叠；缺省 = 视口长。
+    pub fn content_length(mut self, len: f64) -> Self {
+        self.content_length = Some(len);
+        self
+    }
 }
 
 impl<F: Fn() -> AnyElement + 'static> RenderOnce for TickEffect<F> {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let TickEffect { id, width: w, height: h, direction: dir, speed, playing, content } = self;
-        let len = if dir.is_horizontal() { w } else { h };
+        let TickEffect { id, width: w, height: h, direction: dir, speed, playing, phase,
+            content_length, content } = self;
+        // Qt 动画长度 = 内容 widget 的自然尺寸（可能比视口长）。
+        let len = content_length.unwrap_or(if dir.is_horizontal() { w } else { h });
         let duration = tick_duration_ms(len, speed);
         let horizontal = dir.is_horizontal();
-        let (o0, o1) = tick_offsets(dir, len, 0.0);
+        let animate = playing && phase.is_none();
         let copy_id = id.clone();
 
         let copy = |index: usize| -> AnyElement {
             let content = content();
+            let (cw, ch) = if horizontal { (len, h) } else { (w, len) };
             let mut d = div()
                 .absolute()
-                .w(px(w as f32))
-                .h(px(h as f32))
+                .w(px(cw as f32))
+                .h(px(ch as f32))
                 .child(content);
-            let offset = if index == 0 { o0 } else { o1 };
+            // 静态相位（截图为可复现）：与动画帧同样按整数吸附。
+            let (p, p_prev) = tick_frame_offsets(dir, len, phase.unwrap_or(0.0));
+            let offset = if index == 0 { p } else { p_prev };
             if horizontal {
                 d = d.top_0().left(px(offset as f32));
             } else {
                 d = d.left_0().top(px(offset as f32));
             }
-            let d = if playing {
+            let d = if animate {
                 d.with_animation(
                     ElementId::from((
                         copy_id.clone(),
@@ -1101,7 +1272,11 @@ impl<F: Fn() -> AnyElement + 'static> RenderOnce for TickEffect<F> {
                     )),
                     Animation::new(Duration::from_millis(duration)).repeat(),
                     move |el, t| {
-                        let (off, _) = tick_offsets(dir, len, t as f64);
+                        // Qt 的动画值是 QPoint：`p1 + (p2−p1)·progress` 每帧 qRound
+                        // 成整数，副副本 = p − len。分数位移会让快照文本逐帧重采样
+                        //（发虚/抖动），必须按整数吸附。
+                        let (p, p_prev) = tick_frame_offsets(dir, len, t as f64);
+                        let off = if index == 0 { p } else { p_prev };
                         if horizontal {
                             el.left(px(off as f32))
                         } else {
@@ -1149,7 +1324,8 @@ mod tests {
         assert_eq!(water_level_y(200.0, 50), 80.0);
         assert_eq!(water_level_y(200.0, 0), 180.0);
         assert_eq!(water_level_y(200.0, 100), -20.0);
-        assert_eq!(water_level_y(98.0, 99), (-9.0 * 98.0) / 100.0);
+        // Qt int 运算向零截断：−9×98/100 = −8（不是 −8.82）。
+        assert_eq!(water_level_y(98.0, 99), -8.0);
     }
 
     #[test]
@@ -1183,23 +1359,27 @@ mod tests {
     }
 
     #[test]
-    fn effects_water_pop_wraps_at_value() {
-        // ySpeed 1.0：25%/s，value 50 → 2s 一圈。
+    fn effects_water_pop_resets_past_value() {
+        // ySpeed 1.0 → 每次 tick 0.825；value 50 在第 61 tick 越过 50 → 清零。
         assert!((water_pop_y(0.0, 50, 1.0) - 0.0).abs() < 1e-9);
-        assert!((water_pop_y(1.0, 50, 1.0) - 25.0).abs() < 1e-9);
-        assert!(water_pop_y(2.0, 50, 1.0) < 1e-9);
+        assert!((water_pop_y(30.0 * WATER_TIMER_MS / 1000.0, 50, 1.0) - 24.75).abs() < 1e-9);
+        assert!((water_pop_y(60.0 * WATER_TIMER_MS / 1000.0, 50, 1.0) - 49.5).abs() < 1e-9);
+        // 第 61 tick（2.013s）：49.5+0.825 越过 50 → 归零（不是取模的 0.325）。
+        assert_eq!(water_pop_y(61.0 * WATER_TIMER_MS / 1000.0, 50, 1.0), 0.0);
+        // 清零后从 0 重新累加：第 62 tick = 0.825。
+        assert!((water_pop_y(62.0 * WATER_TIMER_MS / 1000.0, 50, 1.0) - 0.825).abs() < 1e-12);
         assert_eq!(water_pop_y(3.0, 0, 1.0), 0.0);
     }
 
     #[test]
     fn effects_water_pop_x_matches_sine_formula() {
-        // y=25 → sin(π/2)=1；xSpeed=1.2 → 50+21.6。
-        assert!((water_pop_x(25.0, 1.2) - 71.6).abs() < 1e-9);
+        // Qt 源码用字面量 3.14：y=25 → sin(1.57)≈1；xSpeed=1.2 → 50+21.6=71.6。
+        assert!((water_pop_x(25.0, 1.2) - 71.6).abs() < 1e-4);
         // y=0 → 50。
         assert!((water_pop_x(0.0, -1.8) - 50.0).abs() < 1e-9);
-        // y=25、xSpeed=−1.8 → sin(π/2)=1 → 50−32.4；y=75 方向相反。
-        assert!((water_pop_x(25.0, -1.8) - 17.6).abs() < 1e-9);
-        assert!((water_pop_x(75.0, -1.8) - 82.4).abs() < 1e-9);
+        // y=25、xSpeed=−1.8 → sin(1.57)≈1 → 50−32.4；y=75 方向相反。
+        assert!((water_pop_x(25.0, -1.8) - 17.6).abs() < 1e-4);
+        assert!((water_pop_x(75.0, -1.8) - 82.4).abs() < 1e-4);
     }
 
     #[test]
@@ -1207,7 +1387,8 @@ mod tests {
         assert_eq!(water_text_font(100.0, 50), 40.0);
         assert_eq!(water_text_font(100.0, 100), 35.0);
         assert_eq!(water_percent_font(100.0, 50), 20.0);
-        assert_eq!(water_percent_font(100.0, 100), 17.5);
+        // Qt `font.pixelSize()/2` 是整数除法：35/2 = 17。
+        assert_eq!(water_percent_font(100.0, 100), 17.0);
     }
 
     #[test]
@@ -1289,6 +1470,16 @@ mod tests {
         // 长度不足 1s 时 Qt 得 0ms；gpui 动画用 0 会异常，这里夹到 1ms。
         assert_eq!(tick_duration_ms(29.0, 30.0), 1);
         assert_eq!(tick_duration_ms(0.0, 30.0), 1);
+    }
+
+    #[test]
+    fn effects_tick_frame_snaps_to_integers_like_qt() {
+        // 360px / 30px/s = 12s；t=0.25 → 90px 整；t=0.333 → 119.88 → qRound 120。
+        assert_eq!(tick_frame_offsets(TickDirection::LeftToRight, 360.0, 0.25), (90.0, -270.0));
+        assert_eq!(tick_frame_offsets(TickDirection::LeftToRight, 360.0, 0.333), (120.0, -240.0));
+        assert_eq!(tick_frame_offsets(TickDirection::RightToLeft, 360.0, 0.25), (-90.0, 270.0));
+        assert_eq!(tick_frame_offsets(TickDirection::TopToBottom, 32.0, 0.5), (16.0, -16.0));
+        assert_eq!(tick_frame_offsets(TickDirection::BottomToTop, 32.0, 0.5), (-16.0, 16.0));
     }
 
     #[test]

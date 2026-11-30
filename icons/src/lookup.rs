@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
-    div, img, px, svg, App, Global, Hsla, IntoElement, ObjectFit, ParentElement as _,
-    Pixels, RenderOnce, SharedString, Styled as _, StyledImage as _, Window,
+    div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString,
+    Styled as _, StyledImage as _, Window,
 };
 use image::Frame;
-use theme::ActiveDtkTheme as _;
+use theme::{ActiveDtkTheme as _, DtkColor};
 
 use crate::dci::{DciError, DciFile};
 use crate::layout::{DciTheme, IconSet, Mode, ScalableLayer};
@@ -369,6 +369,45 @@ pub fn composite_layers(
     Some(Frame::new(canvas))
 }
 
+/// `DDciIconPrivate::paint` 的完整等价物：每层先按 `pixmapScale`
+/// （KeepAspectRatio + Qt SmoothTransformation）缩放到画布，再居中叠加。
+///
+/// T58：Qt 在 `readImageData` 里**先缩放每一层**再 `drawImage` 合成；旧实现
+/// 先按原生尺寸合成、最后一次缩放——多层图标（阴影层 + 主体层）会得到不同的
+/// AA/叠色结果。`box_px` = `round((iconSize + 2×maxPaddings) × iconSize/节点尺寸 × dpr)`。
+pub fn composite_layers_scaled(
+    scalable: &ScalableLayer,
+    palette: Option<&DciIconPalette>,
+    box_px: u32,
+) -> Option<Frame> {
+    let box_px = box_px.max(1);
+    let mut painted: Vec<image::RgbaImage> = Vec::new();
+    for layer in scalable.layers.values() {
+        let frames = paint_layer(layer, palette, 1.0).ok()?;
+        let img = frames.into_iter().next()?.image;
+        let (w, h) = (img.width(), img.height());
+        let max_dim = w.max(h);
+        if max_dim == 0 {
+            continue;
+        }
+        // Qt：scaledSize = scaledSize.scaled(..., KeepAspectRatio)
+        let s = box_px as f64 / max_dim as f64;
+        let nw = ((w as f64) * s).round().max(1.0) as u32;
+        let nh = ((h as f64) * s).round().max(1.0) as u32;
+        painted.push(crate::render::resize_rgba(&img, nw, nh));
+    }
+    if painted.is_empty() {
+        return None;
+    }
+    let mut canvas = image::RgbaImage::new(box_px, box_px);
+    for img in painted {
+        let x = canvas.width().saturating_sub(img.width()) / 2;
+        let y = canvas.height().saturating_sub(img.height()) / 2;
+        image::imageops::overlay(&mut canvas, &img, x as i64, y as i64);
+    }
+    Some(Frame::new(canvas))
+}
+
 // ---------- DtkIcon 元素 ----------
 
 /// DTK 系统图标元素（`DDciIcon::fromTheme` + XDG 兜底的 GPUI 版本）。
@@ -401,12 +440,15 @@ impl DtkIcon {
     }
 
     /// DCI 调色板（Foreground/Background/HighlightForeground/Highlight）。
+    /// 未设置时按 DTK `DDciIconEngine::dciPalettle()` 从当前主题调色板派生。
     pub fn palette(mut self, palette: DciIconPalette) -> Self {
         self.palette = Some(palette);
         self
     }
 
-    /// SVG 蒙版着色（缺省跟随文本色）。
+    /// 显式换色（仅 XDG SVG；对应 DTK `ColorScheme` 替换机制）。
+    /// 缺省不改色：本机实测 DTK 的 XdgIconLoader::followColorScheme=false，
+    /// XDG SVG 保持内嵌颜色（T58）。
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
         self
@@ -443,22 +485,45 @@ impl RenderOnce for DtkIcon {
                     return empty();
                 };
                 let dci_theme = if dark { DciTheme::Dark } else { DciTheme::Light };
-                let icon_size = (f64::from(self.size) * dpr).round() as i32;
+                // C++ DDciIcon::pixmap 用**逻辑** iconSize 匹配节点（不是物理像素）；
+                // 节点尺寸再决定 pixmapScale 与画布。
+                let requested = f64::from(self.size).round().max(1.0);
+                let icon_size = requested as i32;
                 // C++ toDciIconMode：QIcon Normal 优先，找不到再回退（mode 内置回退链）
                 let entry = set
-                    .try_match(icon_size, dci_theme, Mode::Normal, false, false)
-                    .or_else(|| set.try_match(icon_size, dci_theme, Mode::Hover, false, false));
-                let Some(entry) = entry else {
+                    .try_match_node(icon_size, dci_theme, Mode::Normal, false, false)
+                    .or_else(|| set.try_match_node(icon_size, dci_theme, Mode::Hover, false, false));
+                let Some((node_size, entry)) = entry else {
                     return empty();
                 };
                 let Some(scalable) = IconSet::find_scalable_layer(entry, dpr) else {
                     return empty();
                 };
-                let Some(frame) = composite_layers(scalable, self.palette.as_ref()) else {
+                // DDciIconEngine::dciPalettle：Foreground=windowText、Background=window、
+                // Highlight=highlight、HighlightForeground=highlightedText。
+                // 未显式给 palette 时按此派生——符号图标（role 0 白色蒙版）才不会
+                // 在浅色底上「白底白图」消失（T58）。
+                let palette = self.palette.clone().or_else(|| {
+                    let pal = cx.dtk_palette();
+                    Some(DciIconPalette {
+                        foreground: Some(pal.window_text()),
+                        background: Some(pal.window()),
+                        highlight_foreground: Some(pal.highlighted_text()),
+                        highlight: Some(pal.highlight()),
+                    })
+                });
+                // DDciIcon::image：imageSize = (iconSize + 2×maxPaddings) × pixmapScale，
+                // pixmapScale = 请求尺寸 / 节点 iconSize；物理画布再 × dpr。
+                let pixmap_scale = requested / node_size as f64;
+                let canvas_logical =
+                    (node_size as f64 + 2.0 * f64::from(entry.max_paddings)) * pixmap_scale;
+                let box_px = (canvas_logical * dpr).round().max(1.0) as u32;
+                let Some(frame) = composite_layers_scaled(scalable, palette.as_ref(), box_px)
+                else {
                     return empty();
                 };
                 img(Arc::new(gpui_kit::RenderImage::new(vec![
-                    crate::render::to_gpui_frame(frame),
+                    crate::render::to_gpui_frame(image::Frame::new(frame.into_buffer())),
                 ])))
                 .w(self.size)
                 .h(self.size)
@@ -466,12 +531,26 @@ impl RenderOnce for DtkIcon {
                 .into_any_element()
             }
             ResolvedIcon::Svg { bytes, .. } => {
-                // DTK 语义：XDG SVG 经 ColorScheme 注入换色（Text/Highlight）后栅格化
-                let pal = theme::ActiveDtkTheme::dtk_palette(cx);
-                let (t, h) = (pal.text(), pal.highlight());
-                let scheme = Some((&t, &h));
+                // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
+                // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
+                let scheme = self.color.map(|color| {
+                    let rgb = color.to_rgb();
+                    (
+                        DtkColor::rgba(
+                            f64::from(rgb.r),
+                            f64::from(rgb.g),
+                            f64::from(rgb.b),
+                            f64::from(rgb.a),
+                        ),
+                        cx.dtk_palette().highlight(),
+                    )
+                });
                 let target = ((f64::from(self.size)) * dpr).round() as u32;
-                match crate::render::rasterize_svg(&bytes, scheme, target.max(1)) {
+                match crate::render::rasterize_svg(
+                    &bytes,
+                    scheme.as_ref().map(|(t, h)| (t, h)),
+                    target.max(1),
+                ) {
                     Some(frame) => img(Arc::new(gpui_kit::RenderImage::new(vec![
                         crate::render::to_gpui_frame(frame),
                     ])))
@@ -486,8 +565,13 @@ impl RenderOnce for DtkIcon {
                 let Ok(frame) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
                     .with_guessed_format()
                     .map_err(|e| e.to_string())
-                    .and_then(|mut r| r.decode().map_err(|e| e.to_string()))
-                    .map(|d| crate::render::to_gpui_frame(Frame::new(d.to_rgba8())))
+                    .and_then(|r| r.decode().map_err(|e| e.to_string()))
+                    .map(|d| {
+                        // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
+                        let t = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+                        image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), t, t))
+                    })
+                    .map(|f| crate::render::to_gpui_frame(f))
                 else {
                     return empty();
                 };

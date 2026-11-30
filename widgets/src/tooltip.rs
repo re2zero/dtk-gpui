@@ -4,12 +4,14 @@
 //! - `dtkwidget/src/widgets/darrowrectangle.cpp` + `private/darrowrectangle_p.h`
 //! - `dtkwidget/src/widgets/dtooltip.cpp` / `dtiplabel.cpp` / `dstyle.cpp`
 //!   （PM_FrameRadius / PM_ToolTipLabelWidth）
-//! - 本机 DTK 6.7 oracle：`DArrowRectangle(Arrow*, FloatWindow)` 实测 ——
-//!   Bottom/Top 内容 89×24 → 99×42（= 内容 + 10 + 箭头 8）、Left 62×24 →
-//!   88×34（= +10 + 箭头 16）、`setRadiusArrowStyleEnable` 后箭头 40×24
-//!   （内容 101×24 → 111×58），内容偏移 = margin 5 + 箭头在箭头侧；
-//!   `DToolTip` 实测 sizeHint = 文本宽 + 8、高 = 行高，窗口底色 = Window 角色，
-//!   文字 = TextTips 60%，T7 字号。
+//! - 本机 DTK 6.7 oracle：collections DToolTip 页的两个样例都是
+//!   `DArrowRectangle(ArrowBottom, FloatWidget)`（父窗口内子控件）：
+//!   内容 90×40 → body 100×50 + 圆角箭头；内容 300×300 → body 310×310；
+//!   content 相对 body 的偏移 = margin（箭头在 Bottom）。
+//!   屏上 DToolTip 实际是 Qt 的 `QTipLabel`（`QToolTip::showText`）：
+//!   应用字体 16px（不绑 DFontSizeManager）、TextTips 60%、宽 = advance + 6、
+//!   高 = fontMetrics().height() + 4（实测 86×28 / 150×28），圆角 8/6、
+//!   1px rgba(0,0,0,25) 描边与阴影由 dxcb 平台窗口绘制。
 //!
 //! 像素规格（默认值抄自 `darrowrectangle_p.h`）：
 //! - 圆角 radius 3（`m_radius`，负数才回落到 PM_TopLevelWindowRadius 18）；
@@ -17,34 +19,35 @@
 //!   （构造函数按方向改 m_arrowWidth/Height）；圆角箭头样式改为 40 × 24；
 //! - margin 5；边框 1px `QColor(0,0,0,255*0.1)` = rgba(0,0,0,25)；
 //! - 阴影 blur 20、offset (0,5)、颜色 rgba(0,0,0,0.1)（FloatWidget 的
-//!   QGraphicsDropShadowEffect 同值；FloatWindow 由窗口合成器绘制等价阴影）；
+//!   QGraphicsDropShadowEffect 同值）；
 //! - 四向路径：body 为圆角矩形，箭头侧挖出三角（`radiusArrowStyleEnable`
 //!   时为三次贝塞尔圆角箭头，控制点抄自 C++）；Left/Right 只在远离箭头的
 //!   两角做圆角，Top/Bottom 四角都圆。
 //!
 //! 实现取舍：
-//! - DTK 的 FloatWindow + DXcb 模式把阴影交给窗口合成器（DPlatformWindowHandle），
-//!   控件自身几何 = 内容 + 2×margin + 箭头。gpui 元素画在同一窗口内，因此本实现
-//!   在 body 四周预留 [`ARROW_SHADOW_BLEED`] 透明边距以容纳阴影（否则会被
-//!   元素 content mask 裁掉）；body/内容/箭头之间的相对几何与 oracle 完全一致。
+//! - FloatWidget 的阴影是控件内的 QGraphicsDropShadowEffect（高斯 blur 20，
+//!   实测 σ≈blur/4、边缘可见 α≈color/2、~8px 衰减）；gpui 没有路径模糊 →
+//!   用高斯 CDF 标定的分层描边近似（见 [`arrow_shadow_layers`]）。body 四周
+//!   预留 [`ARROW_SHADOW_BLEED`] 透明边距容纳阴影（否则会被元素 content
+//!   mask 裁掉）。
+//! - 1px 描边：Qt 的笔居中于路径 → 相邻两像素各 50% 覆盖（边界像素 235）；
+//!   gpui 的 1px 描边只染满一列 → 用有效 α 13 画（见
+//!   [`ARROW_BORDER_ALPHA_EFFECTIVE`]）。
 //! - `setLeftRightRadius`（左右箭头时的另一套圆角分支）未实现（DTK 默认关闭，
 //!   collections 示例未用）。
-//! - DToolTip 窗口的圆角/阴影来自平台窗口管理器（实测 radius 8），DTipLabel
-//!   本体只是无边框 QLabel；本实现按屏幕最终视觉给出圆角 8 + 轻阴影，
-//!   尺寸公式仍照 `DToolTip::sizeHint`（文本宽 + PM_FrameRadius、高 = 行高）。
 
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, point, px, relative, AnyElement, App, BoxShadow, ElementId, Entity, IntoElement,
+    canvas, div, point, px, AnyElement, App, ElementId, Entity, IntoElement,
     PathBuilder, RenderOnce, SharedString, TextAlign, Window,
 };
 
 use theme::color::DtkColor;
 use theme::ActiveDtkTheme;
 
-use crate::buttons::frame_radius_for;
+use crate::sizemode::tooltip_frame_radius;
 use theme::SizeMode;
 
 // ---------------------------------------------------------------------------
@@ -69,6 +72,13 @@ pub const ARROW_ROUND_STYLE_HEIGHT: f64 = 24.0;
 pub const ARROW_BORDER_WIDTH: f64 = 1.0;
 /// 默认描边 rgba(0,0,0,25)（`QColor(0,0,0,255*0.1)`，C++ 对 double 取整）。
 pub const ARROW_BORDER_ALPHA: u8 = 25;
+/// 描边在屏幕上的**有效** alpha。
+///
+/// Qt 的 1px 笔居中于路径边界 → 相邻两像素各 50% 覆盖；探针 grab 实测
+/// 边界像素 = 235（248 − 13），外侧像素 = 244（255 − 11）。gpui 的 1px
+/// 描边在整数边界只染满一列，因此按 25/2 ≈ 13 画才与 Qt 观感一致
+/// （T49 实测：旧值 25 画成 220，比 oracle 深 15 级）。
+pub const ARROW_BORDER_ALPHA_EFFECTIVE: u8 = 13;
 /// `m_shadowBlurRadius` 默认 20。
 pub const ARROW_SHADOW_BLUR: f64 = 20.0;
 /// `m_shadowYOffset` 默认 5（X 偏移 0）。
@@ -79,16 +89,31 @@ pub const ARROW_SHADOW_ALPHA: u8 = 25;
 /// 阴影预留边距 = blur + max(|offset|) = 20 + 5。
 pub const ARROW_SHADOW_BLEED: f64 = ARROW_SHADOW_BLUR + ARROW_SHADOW_OFFSET_Y;
 
-/// DTipLabel 字号（DFontSizeManager T7 = 13）。
-pub const TOOLTIP_FONT_SIZE: f64 = 13.0;
-/// DTipLabel 行高倍率（DFontSizeManager T7 行高 ≈ 1.47 × 字号，取 1.5）。
-pub const TOOLTIP_LINE_HEIGHT: f64 = 1.5;
-/// 提示框圆角（平台窗口实测；`DToolTip::sizeHint` 的 PM_FrameRadius 8 / 紧凑 6）。
+/// DTipLabel/ToolTip 实际字号。
+///
+/// T49 实测（QToolTip::showText → QTipLabel grab）：本机应用字体 12pt=16px，
+/// 屏上 tooltip 直接使用它（QTipLabel 不绑 DFontSizeManager）；DTipLabel 类
+/// 绑 T7 = 13 基准 + 字号差 2（16−T6 14）= 15，但 collections 的 setToolTip
+/// 走的是 QTipLabel 路径 → 屏上真值 = **16px**。行高 = fontMetrics().height()
+/// = 24（Noto Sans CJK 16px）。
+pub const TOOLTIP_FONT_SIZE: f64 = 16.0;
+/// QTipLabel 行高 = `fontMetrics().height()`（16px 字体实测 24）。
+pub const TOOLTIP_LINE_HEIGHT: f64 = 24.0;
+/// 提示框圆角（平台窗口实测 8；DTK PM_FrameRadius 紧凑 6）。
 pub const TOOLTIP_FRAME_RADIUS: f64 = 8.0;
-/// 提示文本左右内边距 = PM_FrameRadius / 2（sizeHint 宽 = 文本宽 + radius）。
-pub const TOOLTIP_PADDING_X: f64 = TOOLTIP_FRAME_RADIUS / 2.0;
-/// 提示框阴影预留边距（窗口阴影的近似）。
-pub const TOOLTIP_SHADOW_BLEED: f64 = 8.0;
+/// 文本左右内边距：QTipLabel = margin(1+PM_ToolTipLabelFrameWidth=1) + indent 1
+/// = 3，宽度 = advance + 6（QTipLabel::updateSize 另加 1px）。
+pub const TOOLTIP_PADDING_X: f64 = 3.0;
+/// 文本上下内边距：高度 = fontMetrics.height + 2×(1+PM)= +4（实测 28）。
+pub const TOOLTIP_PADDING_Y: f64 = 2.0;
+/// 提示框阴影预留边距（平台阴影实测 ~8px + y 偏移 2）。
+pub const TOOLTIP_SHADOW_BLEED: f64 = 10.0;
+/// 提示框阴影模糊半径（按平台窗口阴影实测 α 曲线标定：边缘 7、~7px 衰减）。
+pub const TOOLTIP_SHADOW_BLUR: f64 = 14.0;
+/// 提示框阴影 Y 偏移（平台阴影略向下）。
+pub const TOOLTIP_SHADOW_OFFSET_Y: f64 = 2.0;
+/// 提示框阴影色 alpha（按实测边缘 7-8 级反推，峰值 ≈ A/2）。
+pub const TOOLTIP_SHADOW_ALPHA: u8 = 20;
 /// ToolTip 悬停延迟（DTK 文档：鼠标悬停 2 秒左右出现）。
 pub const TOOLTIP_SHOW_DELAY_MS: u64 = 2000;
 /// DToolTip 单行最大宽度（`PM_ToolTipLabelWidth` = 300，超出由
@@ -570,25 +595,64 @@ fn path_bottom(out: &mut Vec<PathCmd>, w: f64, h: f64, spec: &ArrowSpec) {
     out.push(PathCmd::Close);
 }
 
-/// 阴影分层（blur 的近似）：返回 (描边宽度, alpha)。
-///
-/// gpui 的 `paint_path` 只支持填充/描边，没有路径模糊；用 16 层渐宽描边
-/// 叠加逼近 20px 高斯阴影（每层 alpha 1~2，边缘累计 ≈ 0.094 ≈ DTK 的 0.1）。
-pub fn arrow_shadow_layers(blur: f64) -> Vec<(f64, u8)> {
-    let n = 16usize;
-    (1..=n)
-        .map(|i| {
-            let width = 2.0 * blur * (i as f64) / (n as f64);
-            let alpha = if i % 2 == 0 { 2 } else { 1 };
-            (width, alpha)
-        })
-        .collect()
+/// 正态分布 CDF（Abramowitz-Stegun 7.1.26 erf 近似，误差 < 1.5e-7）。
+fn normal_cdf(z: f64) -> f64 {
+    0.5 * (1.0 + erf(z / std::f64::consts::SQRT_2))
 }
 
-/// DToolTip 尺寸：宽 = 文本宽 + PM_FrameRadius，高 = 行高。
-pub fn tooltip_size(text_width: f64, line_height: f64, size_mode: SizeMode) -> (f64, f64) {
-    let radius = frame_radius_for(size_mode);
-    (text_width + radius, line_height)
+fn erf(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.327_591_1 * x);
+    let y = 1.0
+        - ((((1.061_405_429 * t - 1.453_152_027) * t + 1.421_413_741) * t - 0.284_496_736) * t
+            + 0.254_829_592)
+            * t
+            * (-x * x).exp();
+    sign * y
+}
+
+/// 阴影分层（blur 的近似）：返回 (描边宽度, alpha)。
+///
+/// Qt `QGraphicsDropShadowEffect`（FloatWidget 模式，blur 20 / offset (0,5) /
+/// rgba(0,0,0,25)）实测是高斯卷积：σ ≈ blur/4 ≈ 5，边缘可见 alpha ≈ 颜色
+/// alpha 的一半（合成 244/255），衰减到 ~10px 消失。gpui 没有路径模糊，
+/// 用 16 层同心描边逼近高斯半平面累积：第 k 层半宽 d_k = k·blur/16，
+/// alpha_k = A·[Φ(d_k/σ) − Φ(d_{k−1}/σ)]（A = 颜色 alpha，σ = blur/4）。
+///
+/// T49 实测标定：旧实现 16 层等 α（合计 24）→ 边缘 231、扩散 25px，比
+/// oracle 深一倍；新累积在边缘 ≈ A/2 = 12（合成 243）、10px 后归零。
+pub fn arrow_shadow_layers(blur: f64) -> Vec<(f64, u8)> {
+    arrow_shadow_layers_with_alpha(blur, ARROW_SHADOW_ALPHA)
+}
+
+/// 同 [`arrow_shadow_layers`]，可指定阴影色 alpha（DToolTip 的平台阴影更淡）。
+pub fn arrow_shadow_layers_with_alpha(blur: f64, alpha: u8) -> Vec<(f64, u8)> {
+    const N: usize = 16;
+    let sigma = (blur / 4.0).max(0.5);
+    let a = alpha as f64;
+    let step = blur / N as f64;
+    let mut out = Vec::with_capacity(N);
+    for k in 1..=N {
+        let d0 = (k - 1) as f64 * step;
+        let d1 = k as f64 * step;
+        let alpha_k = (a * (normal_cdf(d1 / sigma) - normal_cdf(d0 / sigma))).round() as u8;
+        if alpha_k > 0 {
+            // 描边以路径为中心：宽度 = 2×半宽。
+            out.push((2.0 * d1, alpha_k));
+        }
+    }
+    out
+}
+
+/// DToolTip 尺寸（QTipLabel 真值）：宽 = 文本 advance + 6、高 = 行高 + 4。
+///
+/// `size_mode` 只影响圆角（PM_FrameRadius 8/6），不改变 QTipLabel 的内边距。
+pub fn tooltip_size(text_width: f64, line_height: f64, _size_mode: SizeMode) -> (f64, f64) {
+    (
+        text_width + 2.0 * TOOLTIP_PADDING_X,
+        line_height + 2.0 * TOOLTIP_PADDING_Y,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -657,7 +721,9 @@ impl RenderOnce for ArrowRectangle {
         };
 
         let background = self.background.unwrap_or_else(|| p.window());
-        let border = self.border.unwrap_or_else(|| DtkColor::from_rgba8(0, 0, 0, ARROW_BORDER_ALPHA));
+        let border = self.border.unwrap_or_else(|| {
+            DtkColor::from_rgba8(0, 0, 0, ARROW_BORDER_ALPHA_EFFECTIVE)
+        });
         let direction = self.direction;
         let spec = self.spec;
 
@@ -766,11 +832,13 @@ pub fn arrow_rectangle(
 // DToolTip
 // ---------------------------------------------------------------------------
 
-/// `DToolTip`：提示卡片（圆角 8、Window 底色、TextTips 文本、放射阴影）。
+/// `DToolTip`：提示卡片（圆角 8、Window 底色、TextTips 文本、平台阴影）。
 ///
-/// DTK 里 DToolTip 是独立 `Qt::ToolTip` 窗口（DTipLabel），无边框、无箭头；
-/// 圆角与阴影来自平台窗口。gpui 版本以卡片形式渲染，尺寸仍按
-/// `DToolTip::sizeHint`：左右内边距 = PM_FrameRadius/2、行高 1.5×。
+/// DTK 里屏上的 tooltip 是 Qt 的 `QTipLabel`（`QToolTip::showText` 创建；
+/// collections 的 `setToolTip` 走这条路径）：尺寸 = 文本 advance + 6、高 =
+/// `fontMetrics().height()` + 4，字号 = 应用字体（本机 16px），圆角/1px
+/// 描边/阴影由 dxcb 平台窗口绘制。gpui 版本在同窗口内自绘这些装饰
+/// （画布 + 路径，同 ArrowRectangle），T49 实测对齐。
 #[derive(Clone, gpui_kit::IntoElement)]
 pub struct ToolTip {
     text: SharedString,
@@ -795,31 +863,86 @@ impl ToolTip {
 impl RenderOnce for ToolTip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
-        // PM_FrameRadius 尺寸模式：紧凑 6 / 普通 8（padding = radius/2，同 sizeHint）
-        let radius = crate::sizemode::tooltip_frame_radius(cx.dtk_theme().size_mode());
-        let padding = radius / 2.0;
+        // 圆角随尺寸模式（PM_FrameRadius 8/6）；内边距是 QTipLabel 的固定 3/2。
+        let radius = tooltip_frame_radius(cx.dtk_theme().size_mode());
+        let bleed = TOOLTIP_SHADOW_BLEED;
+        let background = p.window();
+        let border = DtkColor::from_rgba8(0, 0, 0, ARROW_BORDER_ALPHA_EFFECTIVE);
+        // 卡片本体：画布负责底/描边/阴影，文本层只负责排版。
         let card = div()
-            .max_w(px((self.max_width + 2.0 * padding) as f32))
-            .px(px(padding as f32))
-            .rounded(px(radius as f32))
-            .bg(p.window().to_hsla())
+            .relative()
+            .max_w(px((self.max_width + 2.0 * TOOLTIP_PADDING_X) as f32))
+            .px(px(TOOLTIP_PADDING_X as f32))
+            .py(px(TOOLTIP_PADDING_Y as f32))
             .text_size(px(TOOLTIP_FONT_SIZE as f32))
-            .line_height(relative(TOOLTIP_LINE_HEIGHT as f32))
+            .line_height(px(TOOLTIP_LINE_HEIGHT as f32))
             .text_align(TextAlign::Center)
             .text_color(p.text_tips().to_hsla())
-            .shadow(vec![BoxShadow {
-                color: DtkColor::rgba(0.0, 0.0, 0.0, 0.10).to_hsla(),
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(8.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _cx| {
+                        paint_tooltip_frame(bounds, radius, background, border, window);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(self.text);
-        // 预留阴影区域，避免 box_shadow 被元素边界裁掉。
-        div()
-            .p(px(TOOLTIP_SHADOW_BLEED as f32))
-            .child(card)
+        // 预留阴影区域，避免路径阴影被元素 content mask 裁掉。
+        div().p(px(bleed as f32)).child(card)
     }
+}
+
+/// 绘制 tooltip 卡片：分层阴影 + 圆角底 + 1px 描边（同 ArrowRectangle 手法）。
+fn paint_tooltip_frame(
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    radius: f64,
+    background: DtkColor,
+    border: DtkColor,
+    window: &mut Window,
+) {
+    let x = f32::from(bounds.origin.x) as f64;
+    let y = f32::from(bounds.origin.y) as f64;
+    let w = f32::from(bounds.size.width) as f64;
+    let h = f32::from(bounds.size.height) as f64;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let r = radius.clamp(0.0, h / 2.0);
+    let cmds = rounded_rect_cmds(0.0, 0.0, w, h, r);
+
+    // 阴影：平台窗口阴影更淡（边缘 α≈7），偏移 (0,2)。
+    let sy = y + TOOLTIP_SHADOW_OFFSET_Y;
+    for (width, alpha) in arrow_shadow_layers_with_alpha(TOOLTIP_SHADOW_BLUR, TOOLTIP_SHADOW_ALPHA) {
+        if let Some(path) = build_path(&cmds, x, sy, Some(width)) {
+            window.paint_path(path, DtkColor::from_rgba8(0, 0, 0, alpha).to_hsla());
+        }
+    }
+    if let Some(path) = build_path(&cmds, x, y, None) {
+        window.paint_path(path, background.to_hsla());
+    }
+    if let Some(path) = build_path(&cmds, x, y, Some(ARROW_BORDER_WIDTH)) {
+        window.paint_path(path, border.to_hsla());
+    }
+}
+
+/// 圆角矩形路径（QPainterPath::addRoundedRect 同构的 kappa 圆角）。
+fn rounded_rect_cmds(left: f64, top: f64, width: f64, height: f64, r: f64) -> Vec<PathCmd> {
+    let right = left + width;
+    let bottom = top + height;
+    let mut out = Vec::new();
+    push_move(&mut out, left + r, top);
+    push_line(&mut out, right - r, top);
+    corner_tr(&mut out, right, top, r);
+    push_line(&mut out, right, bottom - r);
+    corner_br(&mut out, right, bottom, r);
+    push_line(&mut out, left + r, bottom);
+    corner_bl(&mut out, left, bottom, r);
+    push_line(&mut out, left, top + r);
+    corner_tl(&mut out, left, top, r);
+    out.push(PathCmd::Close);
+    out
 }
 
 /// 悬停提示状态（`DToolTip::show(pos, duration)` + 延迟出现）。
@@ -961,7 +1084,8 @@ impl RenderOnce for HoverToolTip {
         let state_leave = self.state.clone();
         let text_enter = self.text.clone();
         let delay = self.delay_ms;
-        let top = self.target_height + 4.0 - TOOLTIP_SHADOW_BLEED;
+        // Qt 把 tooltip 放在光标下方 23px；实机（按钮中心悬停）卡片顶 = 按钮底 + 9。
+        let top = self.target_height + 9.0 - TOOLTIP_SHADOW_BLEED;
 
         div()
             .id(self.id)
@@ -1011,8 +1135,12 @@ mod tests {
         assert_eq!(ARROW_SIDE_SIZE, 16.0);
         assert_eq!(ARROW_BORDER_ALPHA, 25);
         assert_eq!(ARROW_SHADOW_BLEED, 25.0);
+        assert_eq!(ARROW_BORDER_ALPHA_EFFECTIVE, 13);
         assert_eq!(TOOLTIP_FRAME_RADIUS, 8.0);
-        assert_eq!(TOOLTIP_PADDING_X, 4.0);
+        assert_eq!(TOOLTIP_FONT_SIZE, 16.0);
+        assert_eq!(TOOLTIP_LINE_HEIGHT, 24.0);
+        assert_eq!(TOOLTIP_PADDING_X, 3.0);
+        assert_eq!(TOOLTIP_PADDING_Y, 2.0);
         assert_eq!(TOOLTIP_SHOW_DELAY_MS, 2000);
     }
 
@@ -1158,25 +1286,45 @@ mod tests {
     }
 
     #[test]
-    fn shadow_layers_cover_blur_radius() {
+    fn shadow_layers_match_gaussian_profile() {
+        // QGraphicsDropShadowEffect blur 20 实测：边缘 α≈11-12（合成 244/255），
+        // ~8px 衰减到 0。旧实现累计 24 → 231；T49 按 Φ 曲线标定。
         let layers = arrow_shadow_layers(ARROW_SHADOW_BLUR);
-        assert_eq!(layers.len(), 16);
-        assert_eq!(layers.last().unwrap().0, 2.0 * ARROW_SHADOW_BLUR);
         let total: u32 = layers.iter().map(|(_, a)| *a as u32).sum();
-        assert_eq!(total, 24); // 8×2 + 8×1
+        assert!((10..=13).contains(&total), "total alpha = {total}");
+        // 第一层半宽 = blur/16（png 像素级衰减），最外层不超过 blur。
+        assert_eq!(layers.first().unwrap().0, 2.0 * ARROW_SHADOW_BLUR / 16.0);
+        assert!(layers.last().unwrap().0 <= 2.0 * ARROW_SHADOW_BLUR);
+        // 轮廓外 1px 处 ≈ 244/255（α≈11）： sampler 取半宽 >=1 的层和。
+        let edge: u32 = layers
+            .iter()
+            .filter(|(w, _)| *w / 2.0 >= 1.0)
+            .map(|(_, a)| *a as u32)
+            .sum();
+        assert!((9..=13).contains(&edge), "edge alpha = {edge}");
+        // 单调衰减：分层半宽递增、alpha 非增。
+        let mut prev = u8::MAX;
+        for (_, a) in &layers {
+            assert!(*a <= prev, "alpha should not increase");
+            prev = *a;
+        }
+        // DToolTip 的平台阴影更淡（peak ≈7）。
+        let tip = arrow_shadow_layers_with_alpha(TOOLTIP_SHADOW_BLUR, TOOLTIP_SHADOW_ALPHA);
+        let tip_edge: u32 = tip
+            .iter()
+            .filter(|(w, _)| *w / 2.0 >= 1.0)
+            .map(|(_, a)| *a as u32)
+            .sum();
+        assert!((5..=9).contains(&tip_edge), "tip edge alpha = {tip_edge}");
     }
 
     #[test]
-    fn tooltip_size_adds_frame_radius() {
-        // 文本宽 206 → 214（oracle 实测 sizeHint）
-        assert_eq!(
-            tooltip_size(206.0, 22.0, SizeMode::Normal),
-            (214.0, 22.0)
-        );
-        assert_eq!(
-            tooltip_size(206.0, 22.0, SizeMode::Compact),
-            (212.0, 22.0)
-        );
+    fn tooltip_size_matches_qtip_label() {
+        // QTipLabel 实测：advance 80 → 86×28（+6 / +4）；144 → 150×28。
+        assert_eq!(tooltip_size(80.0, 24.0, SizeMode::Normal), (86.0, 28.0));
+        assert_eq!(tooltip_size(144.0, 24.0, SizeMode::Normal), (150.0, 28.0));
+        // 内边距与尺寸模式无关（圆角才随 8/6 变）。
+        assert_eq!(tooltip_size(80.0, 24.0, SizeMode::Compact), (86.0, 28.0));
     }
 
     #[test]

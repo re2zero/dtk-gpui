@@ -1,9 +1,11 @@
-//! DTK 抽屉族（T22）——DDrawer / DHeaderLine / DSwitchLineExpand /
+//! DTK 抽屉族（T22 / T52）——DDrawer / DHeaderLine / DSwitchLineExpand /
 //! DArrowLineDrawer / DDrawerGroup。
 //!
 //! 真值来源：`ddrawer.cpp` / `dbaseline.cpp` / `dheaderline.cpp` /
 //! `dswitchlineexpand.cpp` / `darrowlinedrawer.cpp` / `dboxwidget.cpp` +
 //! 本机 DTK 6.7 oracle（DApplication + `QWidget::grab()`，light/dark，12pt）。
+//! T52 逐像素探针：`tools/probe/t52_drawer.cpp`（767 宽与 gallery 同构，
+//! 折叠/展开 × 亮暗 + 动画采样）；实测非文本区 0 px 超阈（maxΔ7）。
 //!
 //! 结构（oracle 实测，宽 480）：
 //! - **DDrawer** = DFrame（Base 底、1px FrameBorder 描边、圆角 8/6）+
@@ -14,30 +16,33 @@
 //!   左边距 10）+ 右内容（右边距 14）；无内容时高 30，带内容 38。
 //! - **DSwitchLineExpand**：DSwitchHeaderLine（标题 + DSwitchButton）+ 内容；
 //!   开关槽 58×32（可见轨道 50×24 内缩 4，即 focusRect 预留区），header 38。
-//! - **DArrowLineDrawer**：ArrowHeaderLine（标题 + 12×12 go-up/go-down 图标，
-//!   右边距 14）+ 内容；header 30。
+//! - **DArrowLineDrawer**：ArrowHeaderLine（标题 + 12×12 DIconButton，右边距 14）
+//!   + 内容；header 30。图标 = dtkgui 内置 `go-{up,down}_12px.svg` 的原生 12px
+//!   折线（stroke 1.2、miter），按 WindowText 70% 自绘（XDG 无同名内置图标）。
+//! - **header 右移 quirk**：DSwitchLineExpand / DArrowLineDrawer 的 resizeEvent
+//!   把 header `setFixedWidth(整卡宽)`（比内容区宽 2px）→ 右内容比自定义 header
+//!   右移 2px（开关轨道 700..749 / 箭头按钮 742..753 @767 宽），用 [`DRAWER_HEADER_BLEED`]。
 //! - 展开动画 400ms `QEasingCurve::InQuad`（`t²`）；`D_DTK_DISABLE_ANIMATIONS`
 //!   或控件不可见时直接切高度。gpui 无 sizeHint，内容高度由调用方显式给出
 //!   （[`Drawer::content_height`]）；未给时直接按自然高度/0 切换、不做动画。
 //!
 //! 已知简化：DTK 的 ContentBox 高度由 DVBoxWidget sizeHint 自动测量，gpui
-//! 侧要求显式高度；底分隔线默认仅在展开时显示（与源码 expandChange 连线一致）。
+//! 侧要求显式高度；底分隔线默认仅在展开时显示（`setExpandedSeparatorVisible(true)`
+//! 的即时 show() quirk 见 [`DrawerState::expanded_separator_forced`]）。
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    div, px, Animation, AnimationExt as _, AnyElement, App, ElementId, Entity, IntoElement,
-    RenderOnce, SharedString, Subscription, Window,
+    canvas, div, point, px, Animation, AnimationExt as _, AnyElement, App, ElementId, Entity,
+    IntoElement, PathBuilder, RenderOnce, SharedString, Subscription, Window,
 };
 
 use theme::color::{blend_color, DtkColor};
 use theme::palette::Palette;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
-
-use icons::DtkIcon;
 
 use crate::buttons::{child_id, frame_radius_for};
 use crate::selectors::{switch_groove_size_for, SwitchButton};
@@ -62,8 +67,51 @@ pub const DRAWER_BORDER_WIDTH: f64 = 1.0;
 pub const DRAWER_HEADER_FONT_SIZE: f64 = 16.0;
 /// 标题行高（Noto Sans CJK SC 16px → 24px）。
 pub const DRAWER_HEADER_LINE_HEIGHT: f64 = 24.0;
-/// ArrowHeaderLine 的 DIconButton 图标尺寸（12×12，oracle 实测）。
+/// ArrowHeaderLine 的 DIconButton 尺寸（12×12，oracle 实测 sizeHint）。
 pub const DRAWER_ARROW_ICON_SIZE: f64 = 12.0;
+/// go-up/go-down 内置图标 = dtkgui `texts/go-{up,down}_12px.svg`：
+/// 12×12 画布、`stroke-width 1.2`、折线 (1,8.5)-(6,3.5)-(11,8.5)（go-down 上下翻转）。
+/// Qt 的 DBuiltinIconEngine 按原生 12px 画进 12×12 按钮（不缩放），墨迹 12×7、
+/// 臂覆盖 ~0.79（light 115 / dark 158）；本机 XDG 只有 bloom 24px 版（缩到 12
+/// 得 9×5 细线），故直接按内置几何自绘（DStyle::SP_ExpandElement/SP_ReduceElement）。
+pub const DRAWER_ARROW_STROKE_WIDTH: f64 = 1.2;
+/// 内置箭头折线的三点（12×12 画布坐标，go-up；go-down 的 y 关于 6 镜像）。
+pub const DRAWER_ARROW_POINTS: [(f64, f64); 3] = [(1.0, 8.5), (6.0, 3.5), (11.0, 8.5)];
+
+/// 折线按 `stroke-width 1.2` + **miter** 连接 + butt 端帽展开后的填充轮廓（6 点）。
+///
+/// Qt 用 QSvgRenderer 画 SVG 描边（miter 尖端到 y=2.65）；gpui 的
+/// `PathBuilder::stroke` 是 lyon 的 bevel 轮廓（尖端只到 3.05，墨迹少一行），
+/// 因此这里直接给出描边轮廓多边形，用 `PathBuilder::fill` 绘制——几何与 Qt 一致。
+pub fn drawer_arrow_outline(expanded: bool) -> [(f64, f64); 6] {
+    let h = DRAWER_ARROW_STROKE_WIDTH / 2.0;
+    let d = h * std::f64::consts::FRAC_1_SQRT_2; // 0.4242641
+    let [(x0, y0), (xa, ya), (x1, y1)] = DRAWER_ARROW_POINTS;
+    // go-up：外缘（上）→ miter 尖 → 外缘 → 端帽 → 内折 → 端帽。
+    let up = [
+        (x0 - d, y0 - d),
+        (xa, ya - h * std::f64::consts::SQRT_2),
+        (x1 + d, y1 - d),
+        (x1 - d, y1 + d),
+        (xa, ya + h * std::f64::consts::SQRT_2),
+        (x0 + d, y0 + d),
+    ];
+    if expanded {
+        up
+    } else {
+        // go-down = 关于 y=6 镜像。
+        let mut out = up;
+        for p in out.iter_mut() {
+            p.1 = 12.0 - p.1;
+        }
+        out
+    }
+}
+
+/// `DSwitchLineExpand::resizeEvent` / `DArrowLineDrawer::resizeEvent` 把 header
+/// `setFixedWidth(e->size().width())`（整卡宽）——比内容区（宽−2×边框）宽 2px，
+/// 右内容（开关/箭头）因此比 DDrawer 的自定义 header 右移 2px（T52 探针实测）。
+pub const DRAWER_HEADER_BLEED: f64 = DRAWER_BORDER_WIDTH * 2.0;
 /// 展开/收起动画时长（`m_animation->setDuration(400)`）。
 pub const DRAWER_ANIMATION_MS: u64 = 400;
 /// DSwitchButton 四周预留的 focusRect 区域（`option->rect.adjust(4,4,-4,-4)`）。
@@ -101,6 +149,17 @@ pub fn drawer_height(
         }
     }
     h
+}
+
+/// 底部分隔线是否绘制：默认「仅展开时」，但 `setExpandedSeparatorVisible(true)`
+/// 的即时 `show()` 会让它在下一次 `setExpand` 之前一直可见（Qt quirk，见
+/// [`DrawerState::expanded_separator_forced`]）。
+pub fn drawer_bottom_separator_visible(
+    expanded: bool,
+    expanded_separator_visible: bool,
+    forced: bool,
+) -> bool {
+    expanded_separator_visible && (expanded || forced)
 }
 
 /// `QEasingCurve::InQuad`：`t²`（dtkwidget 用 `QEasingCurve::InQuad`）。
@@ -162,6 +221,10 @@ pub struct DrawerState {
     pub separator_visible: bool,
     /// 内容下方的分隔线（`setExpandedSeparatorVisible`，默认仅展开时显示）。
     pub expanded_separator_visible: bool,
+    /// quirk：`setExpandedSeparatorVisible(true)` 在 Qt 里会 `m_bottom_separator->show()`
+    /// ——即使当前是折叠态也立刻显示（并重新 connect expandChange）。下一次
+    /// `setExpand` 后回到「跟随展开态」。本字段记录这个「强制显示」态。
+    pub expanded_separator_forced: bool,
     /// 动画时长（`setAnimationDuration`，默认 400ms）。
     pub animation_ms: u64,
     /// 动画开关（`D_DTK_DISABLE_ANIMATIONS` / 不可见时关闭）。
@@ -176,6 +239,7 @@ impl Default for DrawerState {
             expanded: false,
             separator_visible: true,
             expanded_separator_visible: true,
+            expanded_separator_forced: false,
             animation_ms: DRAWER_ANIMATION_MS,
             animation_enabled: true,
             // 0 = 初始渲染不做动画（Qt 在不可见时 setExpand 直接切高度）。
@@ -216,6 +280,8 @@ impl DrawerState {
             return false;
         }
         self.expanded = expanded;
+        // Qt：expandChange → bottom_separator->setVisible(value)，覆盖 show() 的强制态。
+        self.expanded_separator_forced = false;
         self.animation_epoch = self.animation_epoch.wrapping_add(1);
         true
     }
@@ -257,8 +323,10 @@ pub fn set_expanded_separator_visible(
     cx: &mut App,
 ) {
     state.update(cx, |s, cx| {
-        if s.expanded_separator_visible != visible {
+        let forced = visible && !s.expanded; // Qt 的 show() 立刻生效（折叠态也显示）
+        if s.expanded_separator_visible != visible || s.expanded_separator_forced != forced {
             s.expanded_separator_visible = visible;
+            s.expanded_separator_forced = forced;
             cx.notify();
         }
     });
@@ -300,6 +368,9 @@ pub struct HeaderLine {
     height: Option<f64>,
     left_margin: f64,
     right_margin: f64,
+    /// 右侧出血：DSwitchLineExpand / DArrowLineDrawer 的 header `setFixedWidth(整卡宽)`
+    /// → 比内容区宽 2px，用负右外边距把右侧内容推到 Qt 的位置。
+    bleed_right: f64,
     on_title_click: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
@@ -312,6 +383,7 @@ impl HeaderLine {
             height: None,
             left_margin: HEADER_LEFT_MARGIN,
             right_margin: HEADER_RIGHT_MARGIN,
+            bleed_right: 0.0,
             on_title_click: None,
         }
     }
@@ -335,6 +407,13 @@ impl HeaderLine {
 
     pub fn right_margin(mut self, margin: f64) -> Self {
         self.right_margin = margin;
+        self
+    }
+
+    /// 右侧出血（像素）：元素右缘越过内容区，供 `setFixedWidth(整卡宽)` 的两个
+    /// header 变体复刻 Qt 的右内容位置（[`DRAWER_HEADER_BLEED`]）。
+    pub fn bleed_right(mut self, bleed: f64) -> Self {
+        self.bleed_right = bleed;
         self
     }
 
@@ -371,14 +450,20 @@ impl RenderOnce for HeaderLine {
             title = title.cursor_pointer().on_click(move |_, w, cx| handler(w, cx));
         }
 
-        div()
+        let mut header = div()
             .id(self.id)
-            .w_full()
             .h(px(height as f32))
             .flex()
             .items_center()
             .pl(px(self.left_margin as f32))
-            .pr(px(self.right_margin as f32))
+            .pr(px(self.right_margin as f32));
+        if self.bleed_right != 0.0 {
+            // 负右外边距 + 父级 stretch：宽度 = 内容区 + bleed（Qt 的 setFixedWidth(卡宽)）。
+            header = header.mr(px(-self.bleed_right as f32));
+        } else {
+            header = header.w_full();
+        }
+        header
             .child(title.child(
                 div()
                     .text_size(px(DRAWER_HEADER_FONT_SIZE as f32))
@@ -512,7 +597,11 @@ impl RenderOnce for Drawer {
             }
         }
 
-        if st.expanded && st.expanded_separator_visible {
+        if drawer_bottom_separator_visible(
+            st.expanded,
+            st.expanded_separator_visible,
+            st.expanded_separator_forced,
+        ) {
             card = card.child(sep());
         }
         card
@@ -586,6 +675,7 @@ impl RenderOnce for SwitchLineExpand {
         let toggle_state = self.state.clone();
         let header = HeaderLine::new(child_id(&self.id, "header"), self.title.clone())
             .height(CONTENT_HEADER_HEIGHT)
+            .bleed_right(DRAWER_HEADER_BLEED)
             .content(slot)
             .on_title_click(move |_, cx| toggle_expand(&toggle_state, cx));
 
@@ -649,26 +739,49 @@ pub fn arrow_icon_name(expanded: bool) -> &'static str {
 impl RenderOnce for ArrowLineDrawer {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let expanded = self.state.read(cx).expanded;
+        let arrow_color = cx.dtk_palette().text();
 
         let toggle_icon_state = self.state.clone();
+        // DIconButton（12×12）：图标是 dtkgui 内置 go-up/go-down_12px.svg 的原生 12px
+        // 折线（stroke 1.2、miter、butt cap），按 WindowText 70% 着色——与 Qt 逐像素
+        // 同几何（墨迹 12×7；bloom XDG 的 24px go-up 缩到 12 只有 9×5 细线）。
+        let outline = drawer_arrow_outline(expanded);
         let arrow = div()
             .id(child_id(&self.id, "arrow"))
             .w(px(DRAWER_ARROW_ICON_SIZE as f32))
             .h(px(DRAWER_ARROW_ICON_SIZE as f32))
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
             .cursor_pointer()
             .on_click(move |_, _, cx| toggle_expand(&toggle_icon_state, cx))
             .child(
-                DtkIcon::from_theme(arrow_icon_name(expanded))
-                    .size(px(DRAWER_ARROW_ICON_SIZE as f32)),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let o = bounds.origin;
+                        let p = |i: usize| {
+                            point(
+                                o.x + px(outline[i].0 as f32),
+                                o.y + px(outline[i].1 as f32),
+                            )
+                        };
+                        let mut b = PathBuilder::fill();
+                        b.move_to(p(0));
+                        for i in 1..outline.len() {
+                            b.line_to(p(i));
+                        }
+                        b.close();
+                        if let Ok(path) = b.build() {
+                            window.paint_path(path, arrow_color.to_hsla());
+                        }
+                    },
+                )
+                .size_full(),
             );
 
         let toggle_state = self.state.clone();
         let header = HeaderLine::new(child_id(&self.id, "header"), self.title.clone())
             .height(EXPAND_HEADER_HEIGHT)
+            .bleed_right(DRAWER_HEADER_BLEED)
             .content(arrow)
             .on_title_click(move |_, cx| toggle_expand(&toggle_state, cx));
 
@@ -910,6 +1023,30 @@ mod tests {
     }
 
     #[test]
+    fn drawer_arrow_glyph_is_builtin_12px_polyline() {
+        // dtkgui 内置 go-up_12px.svg：折线 (1,8.5)-(6,3.5)-(11,8.5)、stroke 1.2。
+        // 探针墨迹 x 742..753（按钮整宽 12 列）、y 12..18（7 行）；go-down 上下镜像。
+        assert_eq!(DRAWER_ARROW_STROKE_WIDTH, 1.2);
+        assert_eq!(DRAWER_ARROW_POINTS, [(1.0, 8.5), (6.0, 3.5), (11.0, 8.5)]);
+        // 画布 12×12：折线内缩 1px、apex 在 6；镜像后端点 y∈[3.5,8.5]。
+        let (x0, y0) = DRAWER_ARROW_POINTS[0];
+        let (xa, ya) = DRAWER_ARROW_POINTS[1];
+        let (x2, y1) = DRAWER_ARROW_POINTS[2];
+        assert_eq!((x0, x2), (1.0, 11.0));
+        assert_eq!((y0, y1), (8.5, 8.5));
+        assert_eq!((xa, ya), (6.0, 3.5));
+        assert_eq!(12.0 - ya, 8.5); // go-down apex
+    }
+
+    #[test]
+    fn drawer_variant_headers_bleed_to_full_card_width() {
+        // DSwitchLineExpand/DArrowLineDrawer::resizeEvent：header setFixedWidth(卡宽)
+        // → 右内容（开关/箭头）比自定义 header 右移 2px（T52 探针：开关 700 vs 698）。
+        assert_eq!(DRAWER_HEADER_BLEED, DRAWER_BORDER_WIDTH * 2.0);
+        assert_eq!(DRAWER_HEADER_BLEED, 2.0);
+    }
+
+    #[test]
     fn drawer_height_matches_oracle_expanded() {
         // oracle D1：header 30 + 内容 68 + 双分隔线 + 双边框 = 106。
         assert_eq!(drawer_height(30.0, 68.0, true, true, true, 1.0), 106.0);
@@ -967,10 +1104,35 @@ mod tests {
         assert!(!s.is_expanded());
         assert!(s.separator_visible);
         assert!(s.expanded_separator_visible);
+        assert!(!s.expanded_separator_forced);
         assert_eq!(s.animation_ms, DRAWER_ANIMATION_MS);
         assert!(s.animation_enabled);
         // 初始渲染不播动画（Qt 不可见时直接切高度）。
         assert_eq!(s.animation_epoch, 0);
+    }
+
+    #[test]
+    fn drawer_bottom_separator_follows_expand_except_forced_show() {
+        // 默认：仅展开时显示（折叠 35 / 展开 106 的公式前提）。
+        assert!(!drawer_bottom_separator_visible(false, true, false));
+        assert!(drawer_bottom_separator_visible(true, true, false));
+        // setExpandedSeparatorVisible(true) 的即时 show()：折叠态也显示（quirk）。
+        assert!(drawer_bottom_separator_visible(false, true, true));
+        // setExpandedSeparatorVisible(false)：永不显示。
+        assert!(!drawer_bottom_separator_visible(false, false, false));
+        assert!(!drawer_bottom_separator_visible(true, false, false));
+    }
+
+    #[test]
+    fn drawer_forced_separator_clears_on_next_expand_change() {
+        // Qt：expandChange → bottom_separator->setVisible(value) 覆盖 show() 的强制态。
+        let mut s = DrawerState::new();
+        s.expanded_separator_forced = true;
+        assert!(s.apply_expand(true));
+        assert!(!s.expanded_separator_forced);
+        s.expanded_separator_forced = true;
+        assert!(s.apply_expand(false));
+        assert!(!s.expanded_separator_forced);
     }
 
     #[test]

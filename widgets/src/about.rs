@@ -96,22 +96,22 @@ pub const ABOUT_SECTION_GAP: f64 = 10.0;
 pub const ABOUT_TEXT_WIDTH: f64 = 280.0;
 /// 右列内容右边距（`rightVLayout->setContentsMargins(0, 0, 10, 0)`）。
 pub const ABOUT_RIGHT_MARGIN: f64 = 10.0;
-/// 标题字号（DDialog TitleLabel：DFontSizeManager T5）。
-pub const ABOUT_TITLE_FONT_SIZE: f64 = 16.0;
-/// 标题行高（QLabel 高度 = fontMetrics().height()）。
-pub const ABOUT_TITLE_LINE_HEIGHT: f64 = 24.0;
-/// 产品名字号（T5 Medium）。
-pub const ABOUT_PRODUCT_FONT_SIZE: f64 = 16.0;
-/// 产品名行高。
-pub const ABOUT_PRODUCT_LINE_HEIGHT: f64 = 24.0;
-/// 小标题字号（T10 Thin）。
-pub const ABOUT_TIP_FONT_SIZE: f64 = 10.0;
-/// 小标题行高（T10 的 fontMetrics 高）。
-pub const ABOUT_TIP_LINE_HEIGHT: f64 = 15.0;
-/// 正文字号（T8）。
-pub const ABOUT_LABEL_FONT_SIZE: f64 = 12.0;
-/// 正文行高（T8 的 fontMetrics 高）。
-pub const ABOUT_LABEL_LINE_HEIGHT: f64 = 18.0;
+/// 标题字号（DDialog TitleLabel：DFontSizeManager T5；T50 探针 18px）。
+pub const ABOUT_TITLE_FONT_SIZE: f64 = 18.0;
+/// 标题行高（T50 探针：QLabel 几何 27；T5 18px 行高 1.5）。
+pub const ABOUT_TITLE_LINE_HEIGHT: f64 = 27.0;
+/// 产品名字号（T5 Medium；T50 探针 18px）。
+pub const ABOUT_PRODUCT_FONT_SIZE: f64 = 18.0;
+/// 产品名行高（T5 fontMetrics 26）。
+pub const ABOUT_PRODUCT_LINE_HEIGHT: f64 = 26.0;
+/// 小标题字号（T10 Thin；T50 探针 12px）。
+pub const ABOUT_TIP_FONT_SIZE: f64 = 12.0;
+/// 小标题行高（T10 的 fontMetrics 高；T50 探针 QLabel 18）。
+pub const ABOUT_TIP_LINE_HEIGHT: f64 = 18.0;
+/// 正文字号（T8；T50 探针 14px）。
+pub const ABOUT_LABEL_FONT_SIZE: f64 = 14.0;
+/// 正文行高（T8 的 fontMetrics 高；T50 探针 QLabel 21）。
+pub const ABOUT_LABEL_LINE_HEIGHT: f64 = 21.0;
 /// 标题透明度（BrightText 透明度 -10%）。
 pub const ABOUT_TITLE_ALPHA: f64 = 0.9;
 /// 链接色（`websiteLinkTemplate`：rgba(0, 129, 255, 0.9)）。
@@ -683,7 +683,8 @@ fn close_button(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let inset = px((glyph * 0.0625) as f32);
+                    // DCI window_close 墨迹 10×10：12px 画布端点内缩 1.6（T50）。
+                    let inset = px((glyph * (1.6 / 12.0)) as f32);
                     let (x0, y0) = (bounds.origin.x + inset, bounds.origin.y + inset);
                     let (x1, y1) = (
                         bounds.origin.x + px(glyph as f32) - inset,
@@ -774,10 +775,10 @@ pub const LICENSE_BACK_GLYPH_H: f64 = 10.0;
 pub const LICENSE_ROW_HEIGHT: f64 = 40.0;
 /// 行文本左缩进（oracle：x=20）。
 pub const LICENSE_ROW_TEXT_LEFT: f64 = 20.0;
-/// 行文本字号（app 默认字体 → 项目 T6 基准 14）。
-pub const LICENSE_ROW_FONT_SIZE: f64 = 14.0;
-/// 行文本行高。
-pub const LICENSE_ROW_LINE_HEIGHT: f64 = 20.0;
+/// 行文本字号（app 默认字体 16px；T50 探针）。
+pub const LICENSE_ROW_FONT_SIZE: f64 = 16.0;
+/// 行文本行高（16px fontMetrics 24）。
+pub const LICENSE_ROW_LINE_HEIGHT: f64 = 24.0;
 /// 右缘箭头字形（5×10）。
 pub const LICENSE_ROW_ARROW_W: f64 = 5.0;
 /// 右缘箭头高。
@@ -788,24 +789,24 @@ pub const LICENSE_ROW_ARROW_SLOT: f64 = 12.0;
 pub const LICENSE_ROW_ARROW_RIGHT: f64 = 10.0;
 /// 详情页内容边距（`licenseLayout->setContentsMargins(20,20,20,20)`）。
 pub const LICENSE_DETAIL_MARGIN: f64 = 20.0;
-/// 组件名字号（T4 Bold）。
-pub const LICENSE_NAME_FONT_SIZE: f64 = 20.0;
-/// 组件名行高（T4 的 fontMetrics 高）。
-pub const LICENSE_NAME_LINE_HEIGHT: f64 = 29.0;
+/// 组件名字号（T4 Bold；T50 探针 22px）。
+pub const LICENSE_NAME_FONT_SIZE: f64 = 22.0;
+/// 组件名行高（T4 的 fontMetrics 高；T50 探针 QLabel 32）。
+pub const LICENSE_NAME_LINE_HEIGHT: f64 = 32.0;
 /// DHorizontalLine 布局槽高（1px 线居中）。
 pub const LICENSE_LINE_SLOT_HEIGHT: f64 = 3.0;
 /// 组件名与分割线之间 / 分割线与版本之间（各 `addSpacing(16)`）。
 pub const LICENSE_NAME_GAP: f64 = 16.0;
-/// 版本/版权字号（T6 DemiBold）。
-pub const LICENSE_META_FONT_SIZE: f64 = 14.0;
-/// 版本/版权行高。
-pub const LICENSE_META_LINE_HEIGHT: f64 = 20.0;
+/// 版本/版权字号（T6 DemiBold；T50 探针 16px）。
+pub const LICENSE_META_FONT_SIZE: f64 = 16.0;
+/// 版本/版权行高（T50 探针 QLabel 24）。
+pub const LICENSE_META_LINE_HEIGHT: f64 = 24.0;
 /// 版权与许可正文之间（`addSpacing(40)`）。
 pub const LICENSE_BODY_GAP: f64 = 40.0;
-/// 许可正文字号（QLabel 默认字体 → T6 14）。
-pub const LICENSE_BODY_FONT_SIZE: f64 = 14.0;
-/// 许可正文行高。
-pub const LICENSE_BODY_LINE_HEIGHT: f64 = 20.0;
+/// 许可正文字号（QLabel 默认字体；T50 探针 16px）。
+pub const LICENSE_BODY_FONT_SIZE: f64 = 16.0;
+/// 许可正文行高（16px fontMetrics 24）。
+pub const LICENSE_BODY_LINE_HEIGHT: f64 = 24.0;
 
 /// 标题栏标题（`QObject::tr("Open-Source Software")`）。
 pub const LICENSE_TITLE: &str = "Open-Source Software";
@@ -1469,12 +1470,12 @@ mod tests {
                 + ABOUT_COMPANY_GAP,
             ABOUT_MAIN_HEIGHT
         );
-        // 主体 = 290 − 50 − 标题 24 − 底 23；右列视口即 193
+        // 主体 = 290 − 50 − 标题 27 − 底 20；右列视口即 193（T50 探针）
         assert_eq!(
             ABOUT_DIALOG_HEIGHT - ABOUT_TITLEBAR_HEIGHT,
             240.0
         );
-        assert_eq!(ABOUT_MAIN_HEIGHT + ABOUT_TITLE_LINE_HEIGHT, 217.0);
+        assert_eq!(ABOUT_MAIN_HEIGHT + ABOUT_TITLE_LINE_HEIGHT, 220.0);
     }
 
     #[test]
@@ -1493,17 +1494,17 @@ mod tests {
 
     #[test]
     fn about_typography_truth() {
-        // TitleLabel T5=16 Medium / line 24；产品名同
-        assert_eq!(ABOUT_TITLE_FONT_SIZE, 16.0);
-        assert_eq!(ABOUT_TITLE_LINE_HEIGHT, 24.0);
-        assert_eq!(ABOUT_PRODUCT_FONT_SIZE, 16.0);
-        assert_eq!(ABOUT_PRODUCT_LINE_HEIGHT, 24.0);
-        // tips T10=10 Thin，行高 15（Noto Sans CJK 12pt 下的 fontMetrics）
-        assert_eq!(ABOUT_TIP_FONT_SIZE, 10.0);
-        assert_eq!(ABOUT_TIP_LINE_HEIGHT, 15.0);
-        // 正文 T8=12，行高 18
-        assert_eq!(ABOUT_LABEL_FONT_SIZE, 12.0);
-        assert_eq!(ABOUT_LABEL_LINE_HEIGHT, 18.0);
+        // TitleLabel T5=18 Medium / line 27；产品名同（T50 探针）
+        assert_eq!(ABOUT_TITLE_FONT_SIZE, 18.0);
+        assert_eq!(ABOUT_TITLE_LINE_HEIGHT, 27.0);
+        assert_eq!(ABOUT_PRODUCT_FONT_SIZE, 18.0);
+        assert_eq!(ABOUT_PRODUCT_LINE_HEIGHT, 26.0);
+        // tips T10=12 Thin，行高 18（T50 探针 QLabel 几何）
+        assert_eq!(ABOUT_TIP_FONT_SIZE, 12.0);
+        assert_eq!(ABOUT_TIP_LINE_HEIGHT, 18.0);
+        // 正文 T8=14，行高 21
+        assert_eq!(ABOUT_LABEL_FONT_SIZE, 14.0);
+        assert_eq!(ABOUT_LABEL_LINE_HEIGHT, 21.0);
         // 文本固定宽 280；右列右内距 10
         assert_eq!(ABOUT_TEXT_WIDTH, 280.0);
         assert_eq!(ABOUT_RIGHT_MARGIN, 10.0);
@@ -1632,21 +1633,21 @@ mod tests {
 
     #[test]
     fn license_detail_typography_and_geometry() {
-        // 详情：边距 20，名称 T4=20 Bold 行高 29，16 + 3px 线槽 + 16
+        // 详情：边距 20，名称 T4=22 Bold 行高 32，16 + 3px 线槽 + 16（T50 探针）
         assert_eq!(LICENSE_DETAIL_MARGIN, 20.0);
-        assert_eq!(LICENSE_NAME_FONT_SIZE, 20.0);
-        assert_eq!(LICENSE_NAME_LINE_HEIGHT, 29.0);
+        assert_eq!(LICENSE_NAME_FONT_SIZE, 22.0);
+        assert_eq!(LICENSE_NAME_LINE_HEIGHT, 32.0);
         assert_eq!(LICENSE_LINE_SLOT_HEIGHT, 3.0);
         assert_eq!(LICENSE_NAME_GAP, 16.0);
         // oracle：名称 y=75、线 y=123（名称 32 高 + 16）
         let name_bottom = 75.0 + 32.0;
         assert_eq!(name_bottom + LICENSE_NAME_GAP, 123.0);
-        // 版本/版权 T6=14 DemiBold，行高 20；与正文间隔 40
-        assert_eq!(LICENSE_META_FONT_SIZE, 14.0);
-        assert_eq!(LICENSE_META_LINE_HEIGHT, 20.0);
+        // 版本/版权 T6=16 DemiBold，行高 24；与正文间隔 40（T50 探针）
+        assert_eq!(LICENSE_META_FONT_SIZE, 16.0);
+        assert_eq!(LICENSE_META_LINE_HEIGHT, 24.0);
         assert_eq!(LICENSE_BODY_GAP, 40.0);
-        assert_eq!(LICENSE_BODY_FONT_SIZE, 14.0);
-        assert_eq!(LICENSE_BODY_LINE_HEIGHT, 20.0);
+        assert_eq!(LICENSE_BODY_FONT_SIZE, 16.0);
+        assert_eq!(LICENSE_BODY_LINE_HEIGHT, 24.0);
         // 正文宽 = 900 − 40
         assert_eq!(license_text_width(1.0), 860.0);
         assert_eq!(license_text_width(0.8), 688.0);

@@ -4,13 +4,17 @@
 //! 真值来源：`dtkwidget` 源码 + 本机 DTK 6.7.47 oracle 实测（QApplication +
 //! `QWidget::grab()` 逐像素采样；light/dark 两套）。
 //!
-//! - **DFrame**（dframe.cpp）：QFrame::StyledPanel；Base 底、FrameBorder 1px
-//!   描边、PM_FrameRadius 圆角 8（紧凑 6）。实测 light：边框 #F0F0F0、内部
-//!   #FFFFFF；dark：边框 #3B3B3B、内部 #282828。
-//! - **DHorizontalLine/DVerticalLine**（dframe.h）：QFrame HLine/VLine，线宽 1。
-//!   DStyle（chameleon）实际以 **10% 前景色**绘制：light #DFDFDF 叠在 Window
-//!   #F8F8F8 上、dark #3B3B3B 叠在 #252525 上——即 DPalette ObviousBackground
-//!   （黑/白 10%），勿用 WindowText（70%）。
+//! - **DFrame**（dframe.cpp + T42 探针 `t42_layout.cpp`）：QFrame::StyledPanel。
+//!   **圆角分支**（frameRounded 默认 true）：drawRoundedRect(rect 内缩 0.5,
+//!   PM_FrameRadius 8/6) — Base 填充 + 1px FrameBorder 描边。1px 笔跨 0.5px
+//!   边界 → 直边像素底衬是「50% 填充 + 50% 父底」，实测 light 240（父底
+//!   Window #F8F8F8）/ 243（父底白）、dark 59（父底 #252525）；内部 Base
+//!   #FFFFFF / #282828。**直角分支**：无填充 + 1px WindowText 70%（light 75 /
+//!   dark 189）。**NoFrame**：不绘制（连 Base 填充也没有）。
+//! - **DHorizontalLine/DVerticalLine**（dframe.h）：QFrame HLine/VLine，sizeHint
+//!   **3px 槽**，1px 线画在槽中间行/列（`rect.width()/2`）。线色实测为 **10%
+//!   前景色**：light 223 叠在 Window #F8F8F8 上、dark 59 叠在 #252525 上——即
+//!   DPalette ObviousBackground，勿用 WindowText（70%）。
 //! - **DDialog**（ddialog.cpp + dialog_constants.h）：默认宽
 //!   `min(maxWidth, max(sizeHint, 380))`、最小高 120；标题栏高 50（紧凑 40，
 //!   dtitlebar `DSizeModeHelper::element(40, 50)`），右侧关闭钮 50×50、图标
@@ -42,12 +46,16 @@ use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
 use crate::buttons::{child_id, frame_radius_for, PushButton};
-use crate::inputs::line_edit;
+use crate::inputs::{line_edit, line_edit_height_for};
 
 // ---------------------------------------------------------------------------
 // 规格常量（dialog_constants.h + dstyle.cpp + oracle 实测）
 // ---------------------------------------------------------------------------
 
+/// DStyle `PM_ContentsMargins`：内容边距（dstyle.cpp 固定 10）。
+pub const CONTENTS_MARGINS: f64 = 10.0;
+/// DStyle `PM_ContentsSpacing`：内容间距（dstyle.cpp 固定 10）。
+pub const CONTENTS_SPACING: f64 = 10.0;
 /// DIALOG::DEFAULT_WIDTH：对话框默认/最小宽。
 pub const DIALOG_DEFAULT_WIDTH: f64 = 380.0;
 /// DIALOG::DEFAULT_HEIGHT：对话框最小高。
@@ -74,10 +82,10 @@ pub const DIALOG_SEPARATOR_HEIGHT: f64 = 30.0;
 pub const DIALOG_SEPARATOR_HEIGHT_COMPACT: f64 = 20.0;
 /// 按钮布局左右/底边距（DIALOG::BUTTON_LAYOUT_*_MARGIN = 10）。
 pub const DIALOG_BUTTON_MARGIN: f64 = 10.0;
-/// 标题字号（DFontSizeManager T5 = T6 + 2；本项目 T6 基准 14）。
-pub const DIALOG_TITLE_FONT_SIZE: f64 = 16.0;
-/// 正文字号（DFontSizeManager T6）。
-pub const DIALOG_MESSAGE_FONT_SIZE: f64 = 14.0;
+/// 标题字号（DFontSizeManager T5；T50 探针：应用字体 16px → T6=16、T5=18）。
+pub const DIALOG_TITLE_FONT_SIZE: f64 = 18.0;
+/// 正文字号（DFontSizeManager T6；T50 探针：屏上 16px）。
+pub const DIALOG_MESSAGE_FONT_SIZE: f64 = 16.0;
 /// 标题行高倍率（QLabel 高度 = fontMetrics().height() ≈ 1.5×字号）。
 pub const DIALOG_TEXT_LINE_HEIGHT: f64 = 1.5;
 /// 标题 alpha（palrtteTransparency -10 → BrightText α .9）。
@@ -98,6 +106,14 @@ pub const DIALOG_ICON_SIZE_COMPACT: f64 = 24.0;
 pub const INPUT_DIALOG_OK_TEXT: &str = "确定";
 /// DInputDialog 取消按钮文本（translate("DInputDialog","Cancel")）。
 pub const INPUT_DIALOG_CANCEL_TEXT: &str = "取消";
+/// DLineEdit 清除钮热区宽（Qt QLineEditIconButton 26×22，oracle T50）。
+pub const DIALOG_CLEAR_BUTTON_WIDTH: f64 = 26.0;
+/// DLineEdit 清除钮热区高。
+pub const DIALOG_CLEAR_BUTTON_HEIGHT: f64 = 22.0;
+/// 清除图标白圆半径（oracle：直径 14）。
+pub const DIALOG_CLEAR_CIRCLE_RADIUS: f64 = 7.0;
+/// 清除图标 X 端点半距（oracle：约 7×7 墨迹）。
+pub const DIALOG_CLEAR_X_HALF: f64 = 3.0;
 
 /// 标题栏高度（40/50）。
 pub fn dialog_titlebar_height_for(mode: SizeMode) -> f64 {
@@ -151,6 +167,27 @@ pub fn dialog_frame_color(p: &Palette) -> DtkColor {
     p.frame_border()
 }
 
+/// DFrame 的 (填充, 描边) 规格——三变体的绘制真值（T42 探针实测）。
+///
+/// - 圆角 + 有边框：填充缺省 Base（`background` 覆盖）；描边 FrameBorder。
+/// - 直角 + 有边框：**无填充**；描边 WindowText 70%（Qt PE_Frame `qDrawPlainRect`）。
+/// - `border(false)`（NoFrame）：(None, None)，CE_ShapedFrame 整个不绘制。
+pub fn frame_paint_spec(
+    p: &Palette,
+    rounded: bool,
+    border: bool,
+    background: Option<DtkColor>,
+) -> (Option<DtkColor>, Option<DtkColor>) {
+    if !border {
+        return (None, None);
+    }
+    if rounded {
+        (Some(background.unwrap_or_else(|| p.base())), Some(p.frame_border()))
+    } else {
+        (None, Some(p.window_text()))
+    }
+}
+
 fn bright_text(p: &Palette) -> DtkColor {
     p.q(theme::palette::ColorGroup::Normal, theme::palette::Role::BrightText)
 }
@@ -161,6 +198,19 @@ fn bright_text(p: &Palette) -> DtkColor {
 
 /// `DFrame`：DTK 框选容器。缺省 Base 底 + FrameBorder 1px + PM_FrameRadius 圆角，
 /// 对应 `DFrame(frameRounded=true)` 且 `setBackgroundRole(QPalette::Base)`。
+///
+/// 绘制结构照 DStyle 实测（T42 探针 `t42_layout.cpp`，亮/暗两轮）：
+/// - **圆角分支**：`drawRoundedRect(rect.adjusted(0.5,0.5,-0.5,-0.5), r)`——
+///   先用 painter 背景刷（DFrame 设的 Base 刷）填圆角矩形，再用 1px FrameBorder
+///   描同一条路径。1px 笔跨 0.5px 边界 → 直边像素的底衬是「50% 填充 + 50% 父底」，
+///   故直边实测 light 240（父底 Window #F8F8F8）/ 243（父底白）；
+///   dark 59（父底 #252525）。不要再按「α12 直接叠父底」算（会得 236/43）。
+/// - **直角分支**（`frameRounded(false)`）：QCommonStyle PE_Frame 走
+///   `qDrawPlainRect(rect, WindowText, 1)`——**不填底**、1px WindowText 70%
+///   （light 75 on #F8F8F8 / dark 189 on #252525）。
+/// - **NoFrame（`border(false)`）**：CE_ShapedFrame 什么都不画（连 Base 填充也没有）。
+///   quirk：`setBackgroundRole(DPalette::NoType)` 在圆角分支仍会填白色
+///   （QPainter 缺省背景刷是白），本实现不复制该缺陷——`no_background()` 即不填。
 #[derive(gpui_kit::IntoElement)]
 pub struct Frame {
     id: ElementId,
@@ -222,31 +272,91 @@ impl RenderOnce for Frame {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
         let mode = cx.dtk_theme().size_mode();
-        let radius = if self.rounded { frame_radius_for(mode) } else { 0.0 };
-        let background = self.background.unwrap_or_else(|| p.base());
+        let radius = if self.rounded {
+            frame_radius_for(mode) as f32
+        } else {
+            0.0
+        };
+        // 三变体语义见 frame_paint_spec（直角不填底、NoFrame 不绘制）。
+        let (fill, stroke) = frame_paint_spec(&p, self.rounded, self.border, self.background);
 
         div()
             .id(self.id)
-            .rounded(px(radius as f32))
-            .bg(background.to_hsla())
-            .when(self.border, |d| {
-                d.border_1().border_color(dialog_frame_color(&p).to_hsla())
+            .relative()
+            .when(fill.is_some() || stroke.is_some(), |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let x = bounds.origin.x + px(0.5);
+                            let y = bounds.origin.y + px(0.5);
+                            let w = bounds.size.width - px(1.);
+                            let h = bounds.size.height - px(1.);
+                            if let Some(fill) = fill {
+                                let mut b = PathBuilder::fill();
+                                rounded_rect_into(&mut b, x, y, w, h, px(radius));
+                                if let Ok(path) = b.build() {
+                                    window.paint_path(path, fill.to_hsla());
+                                }
+                            }
+                            if let Some(stroke) = stroke {
+                                let mut b = PathBuilder::stroke(px(1.));
+                                rounded_rect_into(&mut b, x, y, w, h, px(radius));
+                                if let Ok(path) = b.build() {
+                                    window.paint_path(path, stroke.to_hsla());
+                                }
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
             })
             .when_some(self.padding, |d, pad| d.p(pad))
             .children(self.children)
     }
 }
 
+/// 圆弧半径 clamp 后的圆角矩形路径（`QPainterPath::addRoundedRect` 同构）。
+/// 半径为 0 时退化成直角矩形（四个 1/4 圆仍按 0 半径走 arc_to，生成同一条直边）。
+pub(crate) fn rounded_rect_into(b: &mut PathBuilder, x: Pixels, y: Pixels, w: Pixels, h: Pixels, r: Pixels) {
+    let r = r.max(px(0.)).min(w / 2.).min(h / 2.);
+    b.move_to(point(x + r, y));
+    b.line_to(point(x + w - r, y));
+    b.arc_to(point(r, r), px(0.), false, true, point(x + w, y + r));
+    b.line_to(point(x + w, y + h - r));
+    b.arc_to(point(r, r), px(0.), false, true, point(x + w - r, y + h));
+    b.line_to(point(x + r, y + h));
+    b.arc_to(point(r, r), px(0.), false, true, point(x, y + h - r));
+    b.line_to(point(x, y + r));
+    b.arc_to(point(r, r), px(0.), false, true, point(x + r, y));
+    b.close();
+}
+
 // ---------------------------------------------------------------------------
 // DHorizontalLine / DVerticalLine
 // ---------------------------------------------------------------------------
 
-/// `DHorizontalLine`：1px 水平分割线（缺省 DPalette ObviousBackground）。
+/// `DHorizontalLine` 的布局槽高（QFrame HLine `sizeHint().height() == 3`，oracle 实测）。
+pub const LINE_SLOT_SIZE: f64 = 3.0;
+
+/// 线在槽内的起点：`floor((slot - thickness) / 2)`。
+///
+/// Qt `CE_ShapedFrame` 用整数除法 `rect.height()/2` 取线所在行（槽 3 → 行 1），
+/// 这里等价于居中偏移向下取整。
+pub fn line_offset_in_slot(slot: f64, thickness: f64) -> f64 {
+    ((slot - thickness) / 2.0).floor().max(0.0)
+}
+
+/// `DHorizontalLine`：QFrame HLine。1px 线画在 3px 槽的中间行
+/// （`CE_ShapedFrame`：`y = rect.y() + rect.height()/2`），线色缺省
+/// DPalette ObviousBackground 10%（light 223 on #F8F8F8 / dark 59 on #252525）。
 #[derive(Clone, gpui_kit::IntoElement)]
 pub struct HorizontalLine {
     id: ElementId,
     color: Option<DtkColor>,
     thickness: f64,
+    slot: f64,
 }
 
 impl HorizontalLine {
@@ -255,6 +365,7 @@ impl HorizontalLine {
             id: id.into(),
             color: None,
             thickness: 1.0,
+            slot: LINE_SLOT_SIZE,
         }
     }
 
@@ -263,8 +374,15 @@ impl HorizontalLine {
         self
     }
 
+    /// 线宽（缺省 1）。
     pub fn thickness(mut self, thickness: f64) -> Self {
         self.thickness = thickness;
+        self
+    }
+
+    /// 布局槽高（缺省 3，对应 QFrame sizeHint）；线在槽内居中。
+    pub fn slot(mut self, slot: f64) -> Self {
+        self.slot = slot;
         self
     }
 }
@@ -274,15 +392,28 @@ impl RenderOnce for HorizontalLine {
         let color = self
             .color
             .unwrap_or_else(|| dialog_line_color(cx.dtk_palette()));
+        let slot = self.slot.max(0.0);
+        let line = self.thickness.max(0.0);
+        let top = line_offset_in_slot(slot, line);
         div()
             .id(self.id)
             .w_full()
-            .h(px(self.thickness as f32))
-            .bg(color.to_hsla())
+            .h(px(slot as f32))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(top as f32))
+                    .h(px(line as f32))
+                    .bg(color.to_hsla()),
+            )
     }
 }
 
-/// `DVerticalLine`：1px 垂直分割线（缺省 DPalette ObviousBackground）。
+/// `DVerticalLine`：QFrame VLine。1px 线画在 3px 槽的中间列
+/// （`x = rect.x() + rect.width()/2`），线色同 [`HorizontalLine`]。
 ///
 /// 高度缺省撑满父容器；DDialog 按钮间为 30（紧凑 20）。
 #[derive(Clone, gpui_kit::IntoElement)]
@@ -291,6 +422,7 @@ pub struct VerticalLine {
     color: Option<DtkColor>,
     thickness: f64,
     height: Option<f64>,
+    slot: f64,
 }
 
 impl VerticalLine {
@@ -300,6 +432,7 @@ impl VerticalLine {
             color: None,
             thickness: 1.0,
             height: None,
+            slot: LINE_SLOT_SIZE,
         }
     }
 
@@ -308,11 +441,19 @@ impl VerticalLine {
         self
     }
 
+    /// 线宽（缺省 1）。
     pub fn thickness(mut self, thickness: f64) -> Self {
         self.thickness = thickness;
         self
     }
 
+    /// 布局槽宽（缺省 3，对应 QFrame sizeHint）；线在槽内居中。
+    pub fn slot(mut self, slot: f64) -> Self {
+        self.slot = slot;
+        self
+    }
+
+    /// 槽高（Qt `setFixedHeight`）。
     pub fn height(mut self, height: f64) -> Self {
         self.height = Some(height);
         self
@@ -324,10 +465,22 @@ impl RenderOnce for VerticalLine {
         let color = self
             .color
             .unwrap_or_else(|| dialog_line_color(cx.dtk_palette()));
+        let slot = self.slot.max(0.0);
+        let line = self.thickness.max(0.0);
+        let left = line_offset_in_slot(slot, line);
         let el = div()
             .id(self.id)
-            .w(px(self.thickness as f32))
-            .bg(color.to_hsla());
+            .w(px(slot as f32))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(left as f32))
+                    .w(px(line as f32))
+                    .bg(color.to_hsla()),
+            );
         match self.height {
             Some(h) => el.h(px(h as f32)),
             None => el.h_full(),
@@ -349,6 +502,35 @@ pub enum DialogButtonKind {
     Warning,
     /// `ButtonRecommend`：DSuggestButton（Highlight 渐变底）。
     Recommend,
+}
+
+/// 两个 CJK 字符的按钮文本在 DTK 中插入 U+00A0（`DDialog::insertButton`：
+/// 文本恰 2 字符且两字符均为 Han/Katakana/Hiragana/Hangul 时插 QChar::Nbsp）。
+pub fn dialog_button_text(label: &str) -> SharedString {
+    fn is_cjk_script(c: char) -> bool {
+        matches!(
+            c as u32,
+            0x2E80..=0x2EFF        // CJK Radicals Supplement
+            | 0x3005 | 0x3007
+            | 0x3400..=0x4DBF      // CJK Unified Ideographs Extension A
+            | 0x4E00..=0x9FFF      // CJK Unified Ideographs
+            | 0xF900..=0xFAFF      // CJK Compatibility Ideographs
+            | 0x3040..=0x309F      // Hiragana
+            | 0x30A0..=0x30FF      // Katakana
+            | 0x31F0..=0x31FF      // Katakana Phonetic Extensions
+            | 0x1100..=0x11FF      // Hangul Jamo
+            | 0x3130..=0x318F      // Hangul Compatibility Jamo
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7AF      // Hangul Syllables
+            | 0xD7B0..=0xD7FF
+        )
+    }
+    let chars: Vec<char> = label.chars().collect();
+    if chars.len() == 2 && chars.iter().all(|c| is_cjk_script(*c)) {
+        SharedString::from(format!("{}\u{00A0}{}", chars[0], chars[1]))
+    } else {
+        SharedString::from(label)
+    }
 }
 
 /// 对话框按钮规格：文本 + 类型 + 是否默认（默认按钮无视觉差异，仅回车语义）。
@@ -573,7 +755,10 @@ impl RenderOnce for Dialog {
                         canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
-                                let inset = px(0.75);
+                                // DCI window_close 墨迹 10×10（T25/T50 oracle：关闭钮
+                                // 50×50 内的 X bbox 起止 350..359，端角 AA 161/190）。
+                                // 12px 画布端点内缩 1.6 → 含 1.2 笔宽后 bbox 恰 10px。
+                                let inset = px(1.6);
                                 let (x0, y0) =
                                     (bounds.origin.x + inset, bounds.origin.y + inset);
                                 let (x1, y1) = (
@@ -659,16 +844,11 @@ impl RenderOnce for Dialog {
                         .child(div().w(px(1.)).h_full().bg(line)),
                 );
             }
+            let label = dialog_button_text(button.label.as_ref());
             let mut el = match button.kind {
-                DialogButtonKind::Normal => {
-                    PushButton::new(button.id.clone(), button.label.clone())
-                }
-                DialogButtonKind::Warning => {
-                    PushButton::warning(button.id.clone(), button.label.clone())
-                }
-                DialogButtonKind::Recommend => {
-                    PushButton::suggest(button.id.clone(), button.label.clone())
-                }
+                DialogButtonKind::Normal => PushButton::new(button.id.clone(), label),
+                DialogButtonKind::Warning => PushButton::warning(button.id.clone(), label),
+                DialogButtonKind::Recommend => PushButton::suggest(button.id.clone(), label),
             }
             .stretch();
             if let Some(cb) = button.on_click {
@@ -772,9 +952,66 @@ impl InputDialog {
 impl RenderOnce for InputDialog {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
+        // DLineEdit 的清除钮：有文本时常驻（Qt QLineEditIconButton 26×22，白圆 14 +
+        // 8×8 灰蓝 X #838C9C；T50 oracle）。gpui-kit Input 自带的 cleanable 只在悬停/
+        // 聚焦时显示，且是无底 X 图标，视觉不符 —— 这里在 InputDialog 内叠加。
+        let state = self.state.clone();
+        let has_text = !state.read(cx).value().is_empty();
+        let edit_h = line_edit_height_for(cx.dtk_theme().size_mode());
+        let clear = div()
+            .id(child_id(&id, "clear"))
+            .absolute()
+            .right(px(3.))
+            .top(px(((edit_h - DIALOG_CLEAR_BUTTON_HEIGHT) / 2.0) as f32))
+            .w(px(DIALOG_CLEAR_BUTTON_WIDTH as f32))
+            .h(px(DIALOG_CLEAR_BUTTON_HEIGHT as f32))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| {
+                state.update(cx, |s, cx| s.set_value("", window, cx));
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let cx0 = bounds.origin.x + bounds.size.width / 2.0;
+                        let cy0 = bounds.origin.y + bounds.size.height / 2.0;
+                        let r = px(DIALOG_CLEAR_CIRCLE_RADIUS as f32);
+                        let mut circle = PathBuilder::fill();
+                        rounded_rect_into(
+                            &mut circle,
+                            cx0 - r,
+                            cy0 - r,
+                            px(DIALOG_CLEAR_CIRCLE_RADIUS as f32 * 2.0),
+                            px(DIALOG_CLEAR_CIRCLE_RADIUS as f32 * 2.0),
+                            r,
+                        );
+                        if let Ok(path) = circle.build() {
+                            window.paint_path(path, gpui_kit::white());
+                        }
+                        let k = px(DIALOG_CLEAR_X_HALF as f32);
+                        let mut x = PathBuilder::stroke(px(1.5));
+                        x.move_to(point(cx0 - k, cy0 - k));
+                        x.line_to(point(cx0 + k, cy0 + k));
+                        x.move_to(point(cx0 + k, cy0 - k));
+                        x.line_to(point(cx0 - k, cy0 + k));
+                        if let Ok(path) = x.build() {
+                            window.paint_path(path, DtkColor::from_rgba8(0x83, 0x8C, 0x9C, 255).to_hsla());
+                        }
+                    },
+                )
+                .w_full()
+                .h_full(),
+            );
+        let content = div()
+            .relative()
+            .child(line_edit(&self.state, cx))
+            .when(has_text, |d| d.child(clear));
         let mut dialog = Dialog::new(child_id(&id, "dialog"))
             .content_gap(DIALOG_CONTENT_SPACING)
-            .content(line_edit(&self.state, cx));
+            .content(content);
         if let Some(title) = self.title {
             dialog = dialog.title(title);
         }
@@ -838,9 +1075,9 @@ mod tests {
         assert_eq!(DIALOG_CLOSE_ICON_SIZE, 12.0);
         assert_eq!(DIALOG_ICON_SIZE, 32.0);
         assert_eq!(DIALOG_ICON_SIZE_COMPACT, 24.0);
-        // 字号：T5=16、T6=14，行高 1.5（QLabel 高度）
-        assert_eq!(DIALOG_TITLE_FONT_SIZE, 16.0);
-        assert_eq!(DIALOG_MESSAGE_FONT_SIZE, 14.0);
+        // 字号：T5=18、T6=16（应用字体 16px + DFontSizeManager 基准差 +2），行高 1.5
+        assert_eq!(DIALOG_TITLE_FONT_SIZE, 18.0);
+        assert_eq!(DIALOG_MESSAGE_FONT_SIZE, 16.0);
         assert_eq!(DIALOG_TITLE_FONT_SIZE - DIALOG_MESSAGE_FONT_SIZE, 2.0);
         assert_eq!(DIALOG_TEXT_LINE_HEIGHT, 1.5);
     }
@@ -888,11 +1125,12 @@ mod tests {
         assert_eq!((m.r, m.g, m.b), (1.0, 1.0, 1.0));
         assert_eq!(m.to_hex(), "#FFFFFFB2");
 
-        // 分割线：黑 10% / 白 10%（oracle：#DFDFDF on #F8F8F8 / #3B3B3B on #252525）
+        // 分割线：黑 10% / 白 10%（T42 oracle：#DFDFDF on #F8F8F8 / #3B3B3B on #252525）
         assert_eq!(dialog_line_color(&light).to_hex(), "#00000019");
         assert_eq!(dialog_line_color(&dark).to_hex(), "#FFFFFF19");
 
-        // DFrame 描边：黑 5% / 白 10%（oracle：#F0F0F0 on #FFFFFF / #3B3B3B on #282828）
+        // DFrame 描边：黑 5% / 白 10%（T42 oracle：直边 light 240 on #F8F8F8、dark 59 on #252525——
+        // 1px 笔跨 0.5px 边界，底衬是「50% 填充 + 50% 父底」）
         let f = dialog_frame_color(&light);
         assert_eq!((f.r, f.g, f.b), (0.0, 0.0, 0.0));
         assert!((f.a - 12.0 / 255.0).abs() < 1e-9);
@@ -903,6 +1141,32 @@ mod tests {
         // 与显式分派一致
         assert_eq!(dialog_line_color(&light), light.obvious_background());
         assert_eq!(dialog_frame_color(&dark), dark.frame_border());
+    }
+
+    #[test]
+    fn dialogs_frame_paint_spec_matches_qt_variants() {
+        let light = palette(false);
+        let dark = palette(true);
+        // 圆角：Base 填充 + FrameBorder 描边
+        let (fill, stroke) = frame_paint_spec(&light, true, true, None);
+        assert_eq!(fill, Some(light.base()));
+        assert_eq!(stroke, Some(light.frame_border()));
+        // 圆角 + 自定义底色：底色覆盖 Base，描边不变
+        let custom = DtkColor::from_rgba8(0x12, 0x34, 0x56, 255);
+        let (fill, stroke) = frame_paint_spec(&light, true, true, Some(custom));
+        assert_eq!(fill, Some(custom));
+        assert_eq!(stroke, Some(light.frame_border()));
+        // 直角：不填底、WindowText 70%（light 黑 178 → 叠 #F8F8F8 = 75）
+        let (fill, stroke) = frame_paint_spec(&light, false, true, None);
+        assert_eq!(fill, None);
+        assert_eq!(stroke, Some(light.window_text()));
+        assert_eq!(stroke.unwrap().to_hex(), "#000000B2");
+        let (fill, stroke) = frame_paint_spec(&dark, false, true, None);
+        assert_eq!(fill, None);
+        assert_eq!(stroke.unwrap().to_hex(), "#FFFFFFB2");
+        // NoFrame：什么都不画（连 Base 填充也没有，oracle 内部 = 父底）
+        assert_eq!(frame_paint_spec(&light, true, false, None), (None, None));
+        assert_eq!(frame_paint_spec(&light, false, false, None), (None, None));
     }
 
     #[test]
@@ -971,6 +1235,14 @@ mod tests {
         assert_eq!(INPUT_DIALOG_CANCEL_TEXT, "取消");
         // DInputDialog 额外 10px 间距（addSpacing(10)）
         assert_eq!(DIALOG_CONTENT_SPACING, 10.0);
+        // 两字符 CJK 文本插入 U+00A0（DDialog::insertButton 的 QChar::Nbsp）
+        assert_eq!(dialog_button_text("取消").as_ref(), "取\u{00A0}消");
+        assert_eq!(dialog_button_text("授权").as_ref(), "授\u{00A0}权");
+        assert_eq!(dialog_button_text("普通").as_ref(), "普\u{00A0}通");
+        // 非两字符 / 非 CJK → 原样
+        assert_eq!(dialog_button_text("OK").as_ref(), "OK");
+        assert_eq!(dialog_button_text("关闭窗口").as_ref(), "关闭窗口");
+        assert_eq!(dialog_button_text("确定!").as_ref(), "确定!");
     }
 
     #[test]
@@ -978,16 +1250,31 @@ mod tests {
         // PM_FrameRadius：普通 8 / 紧凑 6（DFrame 缺省圆角）
         assert_eq!(frame_radius_for(SizeMode::Normal), 8.0);
         assert_eq!(frame_radius_for(SizeMode::Compact), 6.0);
-        // 线宽 1；DFrame 描边 1px
+        // 线宽 1、槽 3（QFrame HLine/VLine sizeHint）；线在槽内 floor((slot-1)/2)
         let line = HorizontalLine::new("h");
         assert_eq!(line.thickness, 1.0);
+        assert_eq!(line.slot, LINE_SLOT_SIZE);
+        assert_eq!(line.slot, 3.0);
         assert!(line.color.is_none());
         let line = VerticalLine::new("v");
         assert_eq!(line.thickness, 1.0);
+        assert_eq!(line.slot, 3.0);
         assert!(line.height.is_none());
         assert_eq!(line.height(30.0).height, Some(30.0));
-        // 输入框高与对话框按钮高同为 PM_ButtonMinimizedSize（36/24）
+        assert_eq!(line_offset_in_slot(3.0, 1.0), 1.0);
+        assert_eq!(line_offset_in_slot(20.0, 1.0), 9.0); // Qt: y+h/2 = 10 → 行 10
+        assert_eq!(line_offset_in_slot(1.0, 1.0), 0.0);
+        // 输入框高（T59 探针）：普通 36 / 紧凑 30；对话框按钮高
+        // max(PM_ButtonMinimizedSize, 行高+4) = 36 / 28
         assert_eq!(line_edit_height_for(SizeMode::Normal), 36.0);
-        assert_eq!(line_edit_height_for(SizeMode::Compact), 24.0);
+        assert_eq!(line_edit_height_for(SizeMode::Compact), 30.0);
+        assert_eq!(
+            crate::sizemode::push_button_height(SizeMode::Normal, crate::sizemode::APP_FONT_LINE_HEIGHT),
+            36.0
+        );
+        assert_eq!(
+            crate::sizemode::push_button_height(SizeMode::Compact, crate::sizemode::APP_FONT_LINE_HEIGHT),
+            28.0
+        );
     }
 }

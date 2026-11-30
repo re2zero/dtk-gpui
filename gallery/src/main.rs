@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+mod lcd_raster;
+
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::component::TitleBar;
@@ -25,17 +27,17 @@ use gpui_kit::{
 use icons::{DtkIcon, DtkIconState};
 use theme::{ActiveDtkTheme, ColorType, DtkTheme};
 use widgets::{
-    file_chooser_edit, line_edit, password_edit, search_edit, slider, spin_box, text_edit,
+    file_chooser_edit, line_edit, password_edit, search_edit, spin_box, text_edit,
     AboutDialog, ArrowLineDrawer, BackgroundType, ButtonBox, ButtonBoxButton, CheckBox,
     CircleProgress, ColoredProgressBar, CommandLinkButton, CrumbEdit, Dialog, DialogButton,
     Drawer, FileDialog, FileDialogMode, FileEntry, FileFilter, FileHistory, FileSidebarKey,
     FileViewMode, FloatingButton, Frame, HeaderLine, HorizontalLine, IconButton, ImageViewer,
     IndeterminateProgressBar, InputDialog, Ipv4LineEdit, KeySequenceEdit, LicenseDialog,
-    LicenseInfo, LicensePage, ListView, ProgressBar, PushButton, RadioButton, Spinner,
+    LicenseInfo, LicensePage, ListView, ProgressBar, PushButton, RadioButton, Slider, Spinner,
     SpinnerSize, SwitchButton, SwitchLineExpand, TabBar, TabItem, TickDirection, TickEffect,
     Titlebar, TitlebarMenu, TitlebarMenuItem, ToolButton, VerticalLine, WindowButton, WindowFrame,
     default_window_buttons, file_accept_text, filter_entry_indices, joined_path, scan_directory,
-    titlebar_height_for, titlebar_shadow_gradient,
+    titlebar_height_for, titlebar_shadow_gradient, CONTENTS_MARGINS, CONTENTS_SPACING,
 };
 
 /// 与 Qt collections 侧边栏一致的 16 页。
@@ -52,6 +54,22 @@ const EXTRA_PAGES: [&str; 9] = [
 
 const WIN_TITLE: &str = "dtk-gpui gallery";
 
+/// 截图模式（`--screenshot`）：冻结页内动画相位，保证回归截图逐像素可复现
+/// （Spinner 菊的旋转 / 不确定进度条滑块；其余页面动画本就有确定性相位）。
+/// 交互模式保持运行。
+static SCREENSHOT_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// T35 字重标定：gpui（swash）无 hinting+gamma，Regular 笔画比 Qt 细一档；
+/// 系统补装 Noto Sans CJK SC Medium（fonts-noto-cjk-extra）后全局 500 对齐 Qt
+/// 观感（Bold 过冲，见 /tmp 标定对比）。DTK_T35_WEIGHT=normal|bold 可覆盖。
+fn t35_weight() -> gpui_kit::FontWeight {
+    match std::env::var("DTK_T35_WEIGHT").as_deref() {
+        Ok("normal") => gpui_kit::FontWeight::NORMAL,
+        Ok("bold") => gpui_kit::FontWeight::BOLD,
+        _ => gpui_kit::FontWeight::MEDIUM,
+    }
+}
+
 fn main() {
     let mut dark = false;
     let mut compact = false;
@@ -64,7 +82,10 @@ fn main() {
             "--dark" => dark = true,
             "--compact" => compact = true,
             "--scale" => scale = it.next().and_then(|v| v.parse().ok()),
-            "--screenshot" => screenshot = it.next(),
+            "--screenshot" => {
+                screenshot = it.next();
+                SCREENSHOT_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             "--page" => page = it.next(),
             other => eprintln!(
                 "未知参数 {other}（--page <Name> / --dark / --compact / --scale <dpr> / --screenshot <path>）"
@@ -177,9 +198,24 @@ fn capture_and_exit(path: String) {
         let (x, y, w, h) = geo;
 
         // gallery 必须置顶后再截屏：ZCode 等全屏窗口会遮住同一屏幕区域。
-        // 先把指针移开避免 hover 态（T27 实测：不置顶会截到宿主窗口）。
+        // 先把指针移开避免 hover 态（T27 实测：不置顶会截到宿主窗口；T43 起把指针
+        // 移到屏幕右下角，防止列表项等 hover 样式被指针悬停染色）。
         let _ = Command::new("wmctrl").args(["-i", "-r", &id, "-b", "add,above"]).status();
         let _ = Command::new("wmctrl").args(["-i", "-a", &id]).status();
+        if let Some(out) = Command::new("xdotool")
+            .arg("getdisplaygeometry")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+        {
+            let mut it = out.split_whitespace().filter_map(|v| v.parse::<i32>().ok());
+            if let (Some(sw), Some(sh)) = (it.next(), it.next()) {
+                // 窗口固定在 (0,0) 1000×760：屏幕右下角一定在窗口外
+                let _ = Command::new("xdotool")
+                    .args(["mousemove", "--sync", &(sw - 3).to_string(), &(sh - 3).to_string()])
+                    .status();
+            }
+        }
         std::thread::sleep(Duration::from_millis(300));
 
         let _ = std::fs::remove_file(&path);
@@ -268,6 +304,39 @@ struct Gallery {
     license_selected: usize,
     license_info: LicenseInfo,
     license_texts: Vec<SharedString>,
+    // 菜单页（T30）：DMenu.png 悬停描边动画 + 右键弹出菜单
+    // （坐标：image/root 为 window 坐标，popup 为内容区局部坐标）
+    menu_hovered: bool,
+    menu_painted_once: bool,
+    menu_popup: Option<(f64, f64)>,
+    menu_image_origin: (f64, f64),
+    menu_root_origin: (f64, f64),
+    menu_root_size: (f64, f64),
+    // RubberBand 页（T31）：拖拽框选（Qt QRubberBand::Rectangle）
+    rb_dragging: bool,
+    rb_origin: (f64, f64),
+    rb_current: (f64, f64),
+    rb_area_origin: (f64, f64),
+    /// 当前主题是否深色（RubberBand 描边色 light accent / dark #024CCA 分流用）。
+    dark: bool,
+    // Widget 页（T56）：DCalendarWidget（固定初始 2026-11-29，与 golden 同日，
+    // 不读系统时钟 → 截图可复现）；cal_selected 对应 Qt 的 currentDate。
+    cal_year: i32,
+    cal_month: u32,
+    cal_selected: CalDate,
+    cal_popup: CalPopup,
+    /// 导航条 hover/press 态（Qt QToolButton autoRaise：hover 底色、press 蓝字）。
+    cal_hover_btn: Option<&'static str>,
+    cal_press_btn: Option<&'static str>,
+    /// 年按钮点击后原位 QSpinBox（`QCalendarWidgetPrivate::_q_yearClicked`）：
+    /// 编辑缓冲 + 是否全选 + 焦点。
+    cal_year_editing: bool,
+    cal_year_buffer: String,
+    cal_year_selected: bool,
+    cal_year_focus: gpui_kit::FocusHandle,
+    cal_origin: (f64, f64),
+    cal_root_origin: (f64, f64),
+    cal_root_size: (f64, f64),
     // 文件对话框（T27）：真实目录列表 + 返回/前进历史 + 侧栏/视图/格式状态
     fd_open: bool,
     fd_mode: FileDialogMode,
@@ -282,7 +351,59 @@ struct Gallery {
     fd_filename: gpui_kit::Entity<InputState>,
 }
 
-/// Slider 页：选择器族陈列（T12）。
+/// collections 的 DSlider 两张静态示例图（`setFixedSize(550×426/550×350)` +
+/// `ScaledContents`；源图 @2x 由 `load_scaled_picture` 预缩放）。
+fn dslider_picture(index: usize) -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    static IMAGES: OnceLock<[Arc<gpui_kit::RenderImage>; 2]> = OnceLock::new();
+    IMAGES
+        .get_or_init(|| {
+            [
+                load_scaled_picture(
+                    include_bytes!("../assets/dslider-1.png"),
+                    550.0,
+                    426.0,
+                    "collections DSlider_1 图片",
+                ),
+                load_scaled_picture(
+                    include_bytes!("../assets/dslider-2.png"),
+                    550.0,
+                    350.0,
+                    "collections DSlider_2 图片",
+                ),
+            ]
+        })
+        .get(index)
+        .cloned()
+        .expect("dslider picture index 0..2")
+}
+
+fn progress_picture(index: usize) -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    static IMAGES: OnceLock<[Arc<gpui_kit::RenderImage>; 2]> = OnceLock::new();
+    IMAGES
+        .get_or_init(|| {
+            [
+                load_scaled_picture(
+                    include_bytes!("../assets/progressbar-1.png"),
+                    550.0,
+                    426.0,
+                    "collections DProgressBar_1 图片",
+                ),
+                load_scaled_picture(
+                    include_bytes!("../assets/progressbar-2.png"),
+                    550.0,
+                    426.0,
+                    "collections DProgressBar_2 图片",
+                ),
+            ]
+        })
+        .get(index)
+        .cloned()
+        .expect("progress picture index 0..2")
+}
+
+/// Slider 页：选择器族四控件全状态 + DSlider 全形态（T12/T39 逐控件校准）。
 fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
@@ -293,8 +414,18 @@ fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette)
             .gap(px(4.))
             .child(w)
             .child(label_caption(name, p))
+            .into_any_element()
+    };
+    let row = |items: Vec<gpui_kit::AnyElement>| {
+        div()
+            .flex()
+            .items_end()
+            .gap(px(28.))
+            .children(items)
+            .into_any_element()
     };
 
+    // 开关：off / on / disabled（轨道 50×24 + 4px focus 预留 = 58×32；柄 25×24）
     let switch = SwitchButton::new("sw1")
         .checked(g.switch_on)
         .on_change({
@@ -306,6 +437,10 @@ fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette)
                 });
             }
         });
+    let switch_off = SwitchButton::new("sw-off");
+    let switch_dis = SwitchButton::new("sw-dis").disabled(true);
+
+    // 复选：未选 / 选中 / 半选 / 禁用（16 指示器，勾选 18×18 图标）
     let check = CheckBox::new("cb1")
         .label("复选框")
         .checked(g.check_on)
@@ -318,6 +453,12 @@ fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette)
                 });
             }
         });
+    let check_on = CheckBox::new("cb-on").label("复选框").checked(true);
+    let check_part = CheckBox::new("cb-part")
+        .label("复选框")
+        .checked(widgets::TriState::PartiallyChecked);
+    let check_dis = CheckBox::new("cb-dis").label("复选框").checked(true).disabled(true);
+
     let radios = (0..3).map(|i| {
         let h = g.handle.clone();
         RadioButton::new(SharedString::from(format!("radio-{i}")))
@@ -330,33 +471,75 @@ fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette)
                 });
             })
     });
-    let slider_on = slider(&g.slider_state, cx, Some(25.0));
-    let slider_plain = slider(&g.slider_state2, cx, None);
+    let radio_dis = RadioButton::new("radio-dis").label("选项 4").disabled(true);
+
+    // DSlider 全形态（对照 collections：水平无刻度 / 左右图标 / 尖角刻度 / 垂直）
+    let slider_plain = Slider::new(&g.slider_state).length(300.0);
+    let slider_icons = Slider::new(&g.slider_state).length(447.0).icons(true);
+    let slider_ticks = Slider::new(&g.slider_state2).length(507.0).ticks(7);
+    let slider_vertical = Slider::new(&g.slider_state2).vertical().length(283.0);
 
     div()
         .id("selectors-page")
+        // T34：页面根统一「flex_1()（撑满宽度）+ h(725)（显式高度）+ min_h_0 +
+        // overflow_y_scroll」。gpui 的 scroll 容器在 auto 交叉轴高度下不产生可
+        // 滚动区域。
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Slider"))
         .child(
             div()
                 .text_size(px(13.))
                 .text_color(p.text_tips().to_hsla())
-                .child("开关 50×24/柄 30×24、复选/单选 16 指示器、滑条槽高 4/柄 20×24 + 刻度。"),
+                .child("开关 58×32（轨道 50×24、柄 25×24）、复选/单选 16 指示器（行高 28）、滑条槽高 4/柄 20×24/刻度 7 档。"),
         )
-        .child(cell(switch.into_any_element(), "DSwitchButton"))
-        .child(cell(check.into_any_element(), "DCheckBox"))
+        .child(row(vec![
+            cell(switch_off.into_any_element(), "DSwitchButton"),
+            cell(switch.into_any_element(), "DSwitchButton（选中）"),
+            cell(switch_dis.into_any_element(), "DSwitchButton（禁用）"),
+        ]))
+        .child(row(vec![
+            cell(check.into_any_element(), "DCheckBox"),
+            cell(check_on.into_any_element(), "DCheckBox（选中）"),
+            cell(check_part.into_any_element(), "DCheckBox（半选）"),
+            cell(check_dis.into_any_element(), "DCheckBox（禁用）"),
+        ]))
         .child(
             div().flex().flex_col().gap(px(6.))
-                .children(radios.map(|r| r.into_any_element()).collect::<Vec<_>>())
+                .children(
+                    radios
+                        .map(|r| r.into_any_element())
+                        .chain(std::iter::once(radio_dis.into_any_element()))
+                        .collect::<Vec<_>>(),
+                )
                 .into_any_element(),
         )
-        .child(cell(slider_on, "DSlider（带刻度）"))
-        .child(cell(slider_plain, "DSlider"))
+        .child(cell(slider_plain.into_any_element(), "DSlider"))
+        .child(cell(slider_icons.into_any_element(), "DSlider（左右图标）"))
+        .child(cell(slider_ticks.into_any_element(), "DSlider（刻度 / 尖角柄）"))
+        .child(cell(slider_vertical.into_any_element(), "DSlider（垂直）"))
+        .child(
+            div().w_full().flex().justify_center().child(
+                gpui_kit::img(dslider_picture(0))
+                    .w(px(550.))
+                    .h(px(426.))
+                    .object_fit(gpui_kit::ObjectFit::Fill),
+            ),
+        )
+        .child(
+            div().w_full().flex().justify_center().child(
+                gpui_kit::img(dslider_picture(1))
+                    .w(px(550.))
+                    .h(px(350.))
+                    .object_fit(gpui_kit::ObjectFit::Fill),
+            ),
+        )
         .into_any_element()
 }
 
@@ -399,7 +582,7 @@ fn build_edit_page(
     );
     let row_spin = cell(spin_box(&g.spin_state, cx).into_any_element(), "DSpinBox");
     let row_text = cell(
-        div().h(px(96.)).child(text_edit(&g.text_state)).into_any_element(),
+        div().h(px(96.)).child(gpui_kit::Styled::h(text_edit(&g.text_state, cx), px(96.))).into_any_element(),
         "DTextEdit",
     );
 
@@ -457,11 +640,13 @@ fn build_edit_page(
 
     div()
         .id("edit-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Edit"))
         .child(
@@ -558,11 +743,13 @@ fn build_buttons_page(p: &theme::Palette) -> gpui_kit::AnyElement {
 
     div()
         .id("buttons-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(
             div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Button"),
@@ -583,13 +770,25 @@ fn label_caption(text: &str, p: &theme::Palette) -> gpui_kit::AnyElement {
     div().text_size(px(9.)).text_color(p.text_tips().to_hsla()).child(text.to_string()).into_any_element()
 }
 
-/// Spinner 页：DSpinner 三尺寸 + DIndeterminateProgressbar（T13）。
+/// Spinner 页：DSpinner 16/32/48 + DIndeterminateProgressbar 300×35（T13/T41）。
+///
+/// `--screenshot` 模式冻结动画相位（菊 rotation 14° = Qt 首 tick、滑块 phase 0.25
+/// → x=75，均与探针真值同相位），保证回归截图逐像素可复现；交互模式保持运行。
 fn build_spinner_page(p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
+    let frozen = SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed);
     let spin_cell = |size: SpinnerSize, name: &str, p: &theme::Palette| {
-        div().flex().flex_col().items_center().gap(px(4.))
-            .child(Spinner::new(SharedString::from(format!("spin-{}", name))).size_class(size))
+        let mut spinner = Spinner::new(SharedString::from(format!("spin-{name}"))).size_class(size);
+        if frozen {
+            spinner = spinner.rotation_deg(14.0);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .child(spinner)
             .child(label_caption(name, p))
     };
 
@@ -597,35 +796,39 @@ fn build_spinner_page(p: &theme::Palette) -> gpui_kit::AnyElement {
         spin_cell(SpinnerSize::Small, "DSpinner 16", p),
         spin_cell(SpinnerSize::Medium, "DSpinner 32", p),
         spin_cell(SpinnerSize::Large, "DSpinner 48", p),
-        div().flex().flex_col().items_center().gap(px(4.))
-            .child(Spinner::new("spin-stop").size_class(SpinnerSize::Medium).running(false))
-            .child(label_caption("stopped", p)),
     ];
+
+    let mut indeter = IndeterminateProgressBar::new("indeter-main").width(300.0);
+    if frozen {
+        indeter = indeter.phase(0.25);
+    }
 
     div()
         .id("spinner-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Spinner"))
         .child(
-            div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("菊 3 组 × 9 档拖尾（Highlight，周期 771ms）；模糊进度 500×35：滑块 150 往返 + 光斑扫掠。"),
+            div()
+                .text_size(px(13.))
+                .text_color(p.text_tips().to_hsla())
+                .child("菊 3 组 × 9 档拖尾（14°/30ms，771ms/圈）；模糊进度 300×35（滑块 150，200px/s，本机无光斑）。"),
         )
-        .child(section("DSpinner（16/32/48 + 停止）", spins, p))
+        .child(section("DSpinner（16/32/48）", spins, p))
         .child(section(
             "DIndeterminateProgressbar",
-            vec![
-                div().flex().flex_col().gap(px(4.))
-                    .child(IndeterminateProgressBar::new("indeter-main"))
-                    .child(label_caption("500×35（陈列基准）", p)),
-                div().flex().flex_col().gap(px(4.))
-                    .child(IndeterminateProgressBar::new("indeter-slim").height(16.0))
-                    .child(label_caption("500×16（圆角 h/2）", p)),
-            ],
+            vec![div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(indeter)
+                .child(label_caption("300×35（滑块 150，200px/s）", p))],
             p,
         ))
         .into_any_element()
@@ -645,7 +848,7 @@ fn build_listview_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElem
     let scroll_list = ListView::new("list-scroll", items.clone())
         .selected(g.list_sel)
         .background_type(BackgroundType::ClipCornerBackground)
-        .width(280.0)
+        .width(204.0)
         .view_height(160.0)
         .state(&g.list_state)
         .on_select({
@@ -662,7 +865,7 @@ fn build_listview_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElem
     let rounded_list = ListView::new("list-rounded", items.clone())
         .selected(g.list_sel)
         .background_type(BackgroundType::RoundedBackground)
-        .width(280.0)
+        .width(204.0)
         .on_select({
             let h = g.handle.clone();
             move |i: &usize, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
@@ -677,7 +880,7 @@ fn build_listview_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElem
     let plain_list = ListView::new("list-plain", items.clone())
         .selected(g.list_sel)
         .background_type(BackgroundType::NoBackground)
-        .width(280.0)
+        .width(204.0)
         .on_select({
             let h = g.handle.clone();
             move |i: &usize, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
@@ -690,26 +893,28 @@ fn build_listview_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElem
         });
     div()
         .id("listview-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("ListView"))
         .child(
             div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("委托背景三型（ClipCorner 首末圆角/Rounded 全圆角/NoBackground）、行高 40、margins (10,8,10,8)；可滚动列表越界回弹（位移 Δ/16，100ms InQuart 往返）。"),
+                .child("委托背景三型（ClipCorner 首末圆角/Rounded 全圆角/NoBackground）、行高 40、背景带 30+行距 10、文本 t9 16px；可滚动列表越界回弹（位移 Δ/16，100ms InQuart 往返）。"),
         )
         .child(
             div().flex().gap(px(16.))
-                .child(div().flex().flex_col().gap(px(4.))
+                .child(div().flex().flex_col().gap(px(4.)).w(px(204.))
                     .child(scroll_list)
                     .child(label_caption("ClipCornerBackground（视口 160，滚轮滚动+边界回弹）", p)))
-                .child(div().flex().flex_col().gap(px(4.))
+                .child(div().flex().flex_col().gap(px(4.)).w(px(204.))
                     .child(rounded_list)
                     .child(label_caption("RoundedBackground（默认型）", p)))
-                .child(div().flex().flex_col().gap(px(4.))
+                .child(div().flex().flex_col().gap(px(4.)).w(px(204.))
                     .child(plain_list)
                     .child(label_caption("NoBackground", p))),
         )
@@ -720,7 +925,7 @@ fn build_listview_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElem
 fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
-    // DHeaderView：段高 36、1px FrameBorder 分隔、排序箭头反画（SortUp→↓）
+    // DHeaderView：段高 32、分隔线/底线 1px（#E5E5E5/#333333）、排序箭头不反画（SortUp→↑，T45 实测）
     let header = widgets::HeaderView::new("header-demo", sample_header_sections())
         .sorts(g.header_sorts.clone())
         .on_section_click({
@@ -786,16 +991,18 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
 
     div()
         .id("tree-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Tree"))
         .child(
             div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("DBackgroundGroup（Base 色连续圆角组，垂直/水平分段）/ DGroupBox（window 色底从标题半高起，x=radius）/ DTreeView（缩进 20/级，分支 1px 折线 ›/⌄）/ DHeaderView（段高 36，排序箭头反画：SortUp→↓）。点击表头段循环排序。"),
+                .child("DBackgroundGroup（Base 色连续圆角组，垂直/水平分段）/ DGroupBox（window 色底从标题半高起，x=radius）/ DTreeView（缩进 20/级，行带圆角 8 从缩进起、文本居中+10，选中带横贯全行直角）/ DHeaderView（段高 32，文本居中，排序箭头不反画：SortUp→↑ SortDown→↓）。点击表头段循环排序。"),
         )
         .child(
             div().flex().gap(px(24.))
@@ -818,7 +1025,7 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
         .child(
             div().flex().flex_col().gap(px(4.)).w(px(480.0))
                 .child(header)
-                .child(label_caption("DHeaderView（点击段循环 None→Up→Down；箭头反画）", p)),
+                .child(label_caption("DHeaderView（点击段循环 None→Up→Down；实测不反画）", p)),
         )
         .into_any_element()
 }
@@ -850,11 +1057,15 @@ fn sample_tree() -> Vec<widgets::TreeNode> {
     ]
 }
 
-/// ScrollBar 页：滚动条族陈列（T17）——DScrollBar 药丸把手/DScrollArea。
+/// ScrollBar 页：DScrollBar（QScrollBar）逐控件校准（T44）。
+///
+/// 真值：条带 16px（CT_ScrollBar）、手柄 normal 6 / hover·pressed 8（圆角 = 厚/2）、
+/// 沿长度两端内缩 2、最小长度 36；浅 黑 α0.5/0.7/0.6，深 白 α0.2/0.5/0.4；
+/// 内外 1px 描边；轨道透明；transient：静止/悬停不显示，滚动后 450ms + 1500ms 渐隐。
 fn build_scrollbar_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
-    // DScrollArea：360 内容 / 160 视口，滚轮滚动，右缘药丸条覆盖
+    // DScrollArea：360 内容 / 240 视口，右缘 16px overlay 条带（滚轮/拖拽显现）。
     let rows: Vec<gpui_kit::AnyElement> = (1..=9)
         .map(|i| {
             div()
@@ -863,217 +1074,401 @@ fn build_scrollbar_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyEle
                 .items_center()
                 .px(px(10.))
                 .text_size(px(14.))
+                .text_color(p.text().to_hsla())
                 .child(gpui_kit::SharedString::from(format!("列表项 {i}")))
                 .into_any_element()
         })
         .collect();
-    let area = widgets::ScrollArea::new("scroll-area", &g.scroll_state, 160.0, 360.0)
-        .width(280.0)
+    let area = widgets::ScrollArea::new("scroll-area", &g.scroll_state, 240.0, 360.0)
+        .width(320.0)
         .children(rows);
 
-    // 独立 DScrollBar：不同视口占比（50%/20%/贴满）
-    let bar = |name: &'static str, content: f64, view: f64, caption: &'static str| {
-        div().flex().flex_col().gap(px(4.))
-            .child(widgets::ScrollBar::new(
-                gpui_kit::ElementId::Name(gpui_kit::SharedString::from(name)),
-                content,
-                view,
-                0.0,
-            ))
-            .child(label_caption(caption, p))
+    // 状态校准列：16 宽 × 220 高；normal 不绘制（真值）、hover/pressed 强制态。
+    let cal = |name: &'static str,
+               content: f64,
+               phase: widgets::ScrollBarPhase,
+               caption: &'static str| {
+        let bar = widgets::ScrollBar::new(
+            gpui_kit::ElementId::Name(gpui_kit::SharedString::from(name)),
+            content,
+            220.0,
+            0.0,
+        )
+        .phase(phase);
+        // QScrollBar transient：真实静止态不绘制；陈列里的 normal 手柄用
+        // 默认 opacity 1 表达「滚动显现期间」的 6px 形态（真值 α0.5 / r3）。
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .w(px(120.))
+            .gap(px(6.))
+            .child(bar)
+            .child(
+                div()
+                    .text_size(px(9.))
+                    .line_height(px(14.))
+                    .text_color(p.text_tips().to_hsla())
+                    .child(caption),
+            )
     };
 
     div()
         .id("scrollbar-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("ScrollBar"))
         .child(
-            div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("DScrollBar（padding 2/把手 4，hover 12 瞬切；药丸圆角=宽/2；浅 rgba(0,0,0,.5)/深 rgba(1,1,1,.3)，1px 内描边）/ DScrollArea（竖条贴右缘覆盖内容，滚轮滚动；隐藏链路 450ms 停顿+1500ms 渐隐）。"),
+            div()
+                .max_w(px(760.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.text_tips().to_hsla())
+                .child("DScrollBar = QScrollBar（Dtk DStyle/chameleon）：条带 16px、手柄 normal 6 / hover·滚动中 8（圆角 = 厚/2）、沿长度两端内缩 2、最小长度 36、轨道透明；浅 黑 α0.5/0.7/0.6、深 白 α0.2/0.5/0.4，内外 1px 描边；transient：静止/悬停不显示，滚动出现 450ms 后 1500ms 线性渐隐。"),
         )
         .child(
-            div().flex().gap(px(24.))
-                .child(div().flex().flex_col().gap(px(4.))
-                    .child(area)
-                    .child(label_caption("DScrollArea（滚轮滚动，右缘把手占比 44%）", p))),
+            div()
+                .flex()
+                .gap(px(24.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(area)
+                        .child(label_caption(
+                            "DScrollArea（滚轮 / 条带点击 / 拖拽滑块 → 显现后渐隐）",
+                            p,
+                        )),
+                )
+                .child(
+                    div()
+                        .max_w(px(360.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .text_color(p.text().to_hsla())
+                                .child("交互语义"),
+                        )
+                        .child(label_caption(
+                            "① 静止不绘制，悬停条带也不绘制（QScrollBar transient）。\n② 滚轮/翻页/拖动改变 value → 手柄出现（保持 450ms）。\n③ 之后 1500ms 线性渐隐到 0（悬停期间保持全不透明）。\n④ 手柄命中区 = 槽内全长滑动子矩形，空白处点击翻一页。",
+                            p,
+                        )),
+                ),
         )
         .child(
-            div().flex().gap(px(24.)).items_end()
-                .child(bar("bar-50", 320.0, 160.0, "占比 50%"))
-                .child(bar("bar-20", 800.0, 160.0, "占比 20%"))
-                .child(bar("bar-full", 160.0, 160.0, "占比 1（贴满）")),
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.text().to_hsla())
+                        .child("手柄状态（16×220 条带，占比 50% / 20% / 100%）"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(20.))
+                        .items_start()
+                        .child(cal(
+                            "bar-normal",
+                            440.0,
+                            widgets::ScrollBarPhase::Normal,
+                            "滚动中(normal)\n6px α0.5 r3",
+                        ))
+                        .child(cal(
+                            "bar-hover-50",
+                            440.0,
+                            widgets::ScrollBarPhase::Hover,
+                            "hover 50%\n8px α0.7 r4",
+                        ))
+                        .child(cal(
+                            "bar-hover-20",
+                            1100.0,
+                            widgets::ScrollBarPhase::Hover,
+                            "hover 20%\nmin 36",
+                        ))
+                        .child(cal(
+                            "bar-hover-100",
+                            220.0,
+                            widgets::ScrollBarPhase::Hover,
+                            "hover 100%\n满槽",
+                        ))
+                        .child(cal(
+                            "bar-pressed",
+                            440.0,
+                            widgets::ScrollBarPhase::Pressed,
+                            "pressed\n8px α0.6",
+                        )),
+                ),
         )
         .into_any_element()
 }
 
-/// ProgressBar 页：DProgressBar / DColoredProgressBar 陈列（T13）。
+/// ProgressBar 页：DProgressBar / DColoredProgressBar 陈列（T13/T40 逐控件校准）。
 fn build_progress_page(p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
-    let bar_row = vec![
-        div().flex().flex_col().gap(px(4.))
-            .child(ProgressBar::new("p-0").value(0.0))
-            .child(label_caption("value 0", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(ProgressBar::new("p-45").value(45.0))
-            .child(label_caption("value 45", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(ProgressBar::new("p-62").value(62.0))
-            .child(label_caption("value 62", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(ProgressBar::new("p-100").value(100.0))
-            .child(label_caption("value 100", p)),
-    ];
-
-    let text_row = vec![
-        div().flex().flex_col().gap(px(4.))
-            .child(
-                ProgressBar::new("p-text")
-                    .value(45.0)
-                    .format("已下载 45%"),
-            )
-            .child(label_caption("setFormat（填充内 HighlightedText/外 ButtonText）", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(ProgressBar::new("p-disabled").value(70.0).format("禁用").disabled(true))
-            .child(label_caption("disabled（文本 opacity 0.4）", p)),
-    ];
-
-    // DColoredProgressBar：阈值色替换 Highlight（<30 高亮蓝 / ≥30 绿 / ≥60 橙 / ≥90 红）
-    let green = theme::DtkColor::from_hex("#00B44A").expect("green");
-    let orange = theme::DtkColor::from_hex("#FFAA00").expect("orange");
-    let red = theme::DtkColor::from_hex("#F04844").expect("red");
-    let colored_row = vec![
-        div().flex().flex_col().gap(px(4.))
-            .child(
-                ColoredProgressBar::new("cp-20")
-                    .value(20.0)
-                    .add_threshold(30.0, green)
-                    .add_threshold(60.0, orange)
-                    .add_threshold(90.0, red),
-            )
-            .child(label_caption("value 20（Highlight）", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(
-                ColoredProgressBar::new("cp-45")
-                    .value(45.0)
-                    .add_threshold(30.0, green)
-                    .add_threshold(60.0, orange)
-                    .add_threshold(90.0, red),
-            )
-            .child(label_caption("value 45（绿）", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(
-                ColoredProgressBar::new("cp-75")
-                    .value(75.0)
-                    .add_threshold(30.0, green)
-                    .add_threshold(60.0, orange)
-                    .add_threshold(90.0, red),
-            )
-            .child(label_caption("value 75（橙）", p)),
-        div().flex().flex_col().gap(px(4.))
-            .child(
-                ColoredProgressBar::new("cp-95")
-                    .value(95.0)
-                    .add_threshold(30.0, green)
-                    .add_threshold(60.0, orange)
-                    .add_threshold(90.0, red),
-            )
-            .child(label_caption("value 95（红）", p)),
-    ];
-
-    div()
-        .id("progress-page")
-        .flex_1()
-        .flex()
-        .flex_col()
-        .gap(px(16.))
-        .p(px(16.))
-        .overflow_y_scroll()
-        .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("ProgressBar"))
-        .child(
-            div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("300×36 圆角 8、底 rgba(0,0,0,.1)；填充 Highlight→hue(-10)S+40L+20 渐变 + 发光阴影；阈值变色即 DColoredProgressBar。"),
-        )
-        .child(section("DProgressBar（0/45/62/100）", bar_row, p))
-        .child(section("格式文本 / 禁用", text_row, p))
-        .child(section("DColoredProgressBar（阈值 30/60/90）", colored_row, p))
-        .into_any_element()
-}
-
-/// Layout 页：容器与分割线（T14）——DFrame / DHorizontalLine / DVerticalLine。
-fn build_layout_page(p: &theme::Palette) -> gpui_kit::AnyElement {
-    use gpui_kit::{div, px, IntoElement, Styled};
-
-    let frame = |id: &str, rounded: bool, caption: &str, p: &theme::Palette| {
+    let bar = |el: ProgressBar| {
         div()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(
-                Frame::new(SharedString::from(id.to_owned()))
-                    .rounded(rounded)
-                    .padding(10.0)
-                    .child(
-                        div()
-                            .w(px(380.))
-                            .h(px(90.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_size(px(13.))
-                            .text_color(p.text_tips().to_hsla())
-                            .child(if rounded {
-                                "DFrame · Base 底 · FrameBorder 1px · 圆角 8"
-                            } else {
-                                "DFrame · frameRounded(false)"
-                            }),
-                    ),
-            )
-            .child(label_caption(caption, p))
+            .child(el)
     };
+    let group = |title: &str, cells: Vec<gpui_kit::AnyElement>| {
+        gpui_kit::div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                gpui_kit::div()
+                    .text_size(px(14.))
+                    .text_color(p.text().to_hsla())
+                    .child(title.to_string()),
+            )
+            .child(gpui_kit::div().flex().flex_col().gap(px(10.)).children(cells))
+            .into_any_element()
+    };
+
+    // DProgressBar：文本态 500×40 / 无文本 500×16（DProgressBar::sizeHint 真值）
+    let bars = vec![
+        bar(ProgressBar::new("p-0").value(0.0).width(500.0).format("0%").align_center())
+            .child(label_caption("value 0（文本全在填充外：ButtonText）", p)),
+        bar(
+            ProgressBar::new("p-45")
+                .value(45.0)
+                .width(500.0)
+                .format("已下载45%")
+                .align_center(),
+        )
+        .child(label_caption("value 45（格式文本，填充边界处硬切色）", p)),
+        bar(ProgressBar::new("p-62").value(62.0).width(500.0))
+            .child(label_caption("value 62（setTextVisible(false)：高 16）", p)),
+        bar(
+            ProgressBar::new("p-100")
+                .value(100.0)
+                .width(500.0)
+                .format("100%")
+                .align_center(),
+        )
+        .child(label_caption("value 100（文本全在填充内：HighlightedText）", p)),
+    ];
+
+    let disabled_bars = vec![
+        bar(
+            ProgressBar::new("p-dis-text")
+                .value(70.0)
+                .width(500.0)
+                .format("70%")
+                .align_center()
+                .disabled(true),
+        )
+        .child(label_caption("disabled + 文本（Disabled 组 Highlight/文本色）", p)),
+        bar(
+            ProgressBar::new("p-dis-notext")
+                .value(70.0)
+                .width(500.0)
+                .disabled(true),
+        )
+        .child(label_caption("disabled + 无文本（槽 = 派生 ObviousBackground）", p)),
+    ];
+
+    // DColoredProgressBar：collections 的 10..90 阈值表（Qt::black/red/green/blue/cyan/
+    // darkGray/black/green/magenta），500×35。
+    let colored_bar = |id: &str, value: f64| {
+        let mut b = ColoredProgressBar::new(id.to_string())
+            .value(value)
+            .width(500.0)
+            .height(35.0)
+            .format(format!("{value:.0}%"));
+        for (t, hex) in [
+            (10.0, "#000000"),
+            (20.0, "#FF0000"),
+            (30.0, "#00FF00"),
+            (40.0, "#0000FF"),
+            (50.0, "#00FFFF"),
+            (60.0, "#A9A9A9"),
+            (70.0, "#000000"),
+            (80.0, "#00FF00"),
+            (90.0, "#FF00FF"),
+        ] {
+            b = b.add_threshold(t, theme::DtkColor::from_hex(hex).expect("threshold color"));
+        }
+        b
+    };
+    let colored_bars = vec![
+        bar(colored_bar("cp-20", 20.0)).child(label_caption("value 20 → red", p)),
+        bar(colored_bar("cp-45", 45.0)).child(label_caption("value 45 → blue", p)),
+        bar(colored_bar("cp-75", 75.0)).child(label_caption("value 75 → black", p)),
+        bar(colored_bar("cp-95", 95.0)).child(label_caption("value 95 → magenta", p)),
+    ];
+
+    div()
+        .id("progress-page")
+        .h(px(725.))
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(16.))
+        .p(px(16.))
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("ProgressBar"))
+        .child(
+            div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
+                .child("500×40 / 无文本 16；圆角 h/2；槽 ObviousBackground；填充 Highlight→L+30；文本内白外黑边界硬切。"),
+        )
+        .child(group(
+            "DProgressBar（0/45/62/100）",
+            bars.into_iter().map(|d| d.into_any_element()).collect(),
+        ))
+        .child(group(
+            "DProgressBar（禁用）",
+            disabled_bars.into_iter().map(|d| d.into_any_element()).collect(),
+        ))
+        .child(group(
+            "DColoredProgressBar（阈值 10–90）",
+            colored_bars.into_iter().map(|d| d.into_any_element()).collect(),
+        ))
+        .child(
+            div().w_full().flex().justify_center().child(
+                gpui_kit::img(progress_picture(0))
+                    .w(px(550.))
+                    .h(px(426.))
+                    .object_fit(gpui_kit::ObjectFit::Fill),
+            ),
+        )
+        .child(
+            div().w_full().flex().justify_center().child(
+                gpui_kit::img(progress_picture(1))
+                    .w(px(550.))
+                    .h(px(426.))
+                    .object_fit(gpui_kit::ObjectFit::Fill),
+            ),
+        )
+        .into_any_element()
+}
+
+/// Layout 页：容器与分割线（T14/T42）——DFrame / DHorizontalLine / DVerticalLine。
+///
+/// T42 逐控件校准：校准卡统一 300×120 外框（与 `tools/probe/t42_layout.cpp` 同尺寸，
+/// 便于截图裁剪逐像素比对）；DFrame 三变体 + 线槽 + PM_ContentsMargins/Spacing 10。
+fn build_layout_page(p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, px, IntoElement, Styled};
+
+    // 校准卡：300×120 的空 DFrame（Qt 示例同为无内容空框）。
+    let frame =
+        |id: &str, rounded: bool, border: bool, caption: &str, p: &theme::Palette| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .w(px(300.))
+                .child(
+                    Frame::new(SharedString::from(id.to_owned()))
+                        .rounded(rounded)
+                        .border(border)
+                        .padding(0.0)
+                        .child(div().w(px(300.)).h(px(120.))),
+                )
+                .child(label_caption(caption, p))
+        };
 
     let hline = div()
         .flex()
         .flex_col()
         .gap(px(4.))
-        .w(px(402.))
+        .w(px(620.))
         .child(HorizontalLine::new("layout-hline"))
         .child(label_caption(
-            "DHorizontalLine · 1px · ObviousBackground 10%",
+            "DHorizontalLine · 3px 槽 + 1px 线居中 · ObviousBackground 10%（oracle #DFDFDF on #F8F8F8）",
             p,
         ));
 
     let vline = div()
         .flex()
-        .items_center()
-        .gap(px(10.))
+        .flex_col()
+        .gap(px(4.))
         .child(
             div()
-                .text_size(px(13.))
-                .text_color(p.text().to_hsla())
-                .child("左侧文本"),
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.text().to_hsla())
+                        .child("左侧文本"),
+                )
+                .child(VerticalLine::new("layout-vline").height(28.0))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.text().to_hsla())
+                        .child("右侧文本"),
+                ),
         )
-        .child(VerticalLine::new("layout-vline").height(28.0))
+        .child(label_caption(
+            "DVerticalLine · 3px 槽（1px 线居中）/ 28 高",
+            p,
+        ));
+
+    // PM_ContentsMargins / PM_ContentsSpacing = 10 演示：10px 内边距 + 10px 行距。
+    let spacing_card = div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .w(px(300.))
         .child(
-            div()
-                .text_size(px(13.))
-                .text_color(p.text().to_hsla())
-                .child("右侧文本"),
-        );
+            Frame::new("layout-spacing")
+                .padding(CONTENTS_MARGINS)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(CONTENTS_SPACING as f32))
+                        .children((0..3).map(|i| {
+                            div()
+                                .w(px(280.))
+                                .h(px(24.))
+                                .rounded(px(4.))
+                                .bg(p.button().to_hsla())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(12.))
+                                .text_color(p.text_tips().to_hsla())
+                                .child(format!("内容行 {}", i + 1))
+                        })),
+                ),
+        )
+        .child(label_caption(
+            "PM_ContentsMargins / PM_ContentsSpacing = 10（frame 内边距 + 行距）",
+            p,
+        ));
 
     div()
         .id("layout-page")
+        .h(px(725.))
         .flex_1()
         .min_w(px(0.))
         .flex()
         .flex_col()
-        .gap(px(16.))
+        .gap(px(CONTENTS_SPACING as f32))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(
             div()
@@ -1086,15 +1481,36 @@ fn build_layout_page(p: &theme::Palette) -> gpui_kit::AnyElement {
                 .text_size(px(13.))
                 .text_color(p.text_tips().to_hsla())
                 .child(
-                    "DFrame：Base 底 + FrameBorder 1px + PM_FrameRadius 8/6；\
-                     DHorizontalLine / DVerticalLine：1px、ObviousBackground 10%（oracle 实测 #DFDFDF on #F8F8F8）。",
+                    "DFrame：圆角分支 = Base 填充 + 1px FrameBorder 描边（半径 8/6）；\
+                     直角分支（frameRounded(false)）= 无底 + 1px WindowText；NoFrame 不绘制。\
+                     DHorizontalLine / DVerticalLine：3px 槽、1px 线居中（ObviousBackground 10%）。",
                 ),
         )
         .child(section(
-            "DFrame（圆角 / 直角）",
+            "DFrame（圆角 / 直角 / NoFrame）",
             vec![
-                frame("frame-rounded", true, "frameRounded(true)", p),
-                frame("frame-square", false, "frameRounded(false)", p),
+                frame(
+                    "frame-rounded",
+                    true,
+                    true,
+                    "frameRounded(true) · Base 底 + FrameBorder 1px · 半径 8",
+                    p,
+                ),
+                frame(
+                    "frame-square",
+                    false,
+                    true,
+                    "frameRounded(false) · 无底 + WindowText 1px",
+                    p,
+                ),
+                frame(
+                    "frame-noframe",
+                    true,
+                    false,
+                    "NoFrame · 不绘制（无底无框）",
+                    p,
+                ),
+                spacing_card,
             ],
             p,
         ))
@@ -1301,7 +1717,7 @@ fn build_dialog_page(
                 .text_color(p.text_tips().to_hsla())
                 .child(
                     "DDialog：宽 380、标题栏 50（紧凑 40）+ 关闭钮（50 热区 / 12 图标）、\
-                     标题 16px α.9 / 正文 14px α.7、按钮等分（间隙 13 = 5+3+5）。\
+                     标题 18px α.9 / 正文 16px α.7、按钮等分（间隙 13 = 5+3+5）。\
                      DInputDialog：+10px 间距 + DLineEdit + 取消/确定。\
                      DAboutDialog：540×290、左列产品区 200 / 右列信息 300（可滚动）。\
                      DLicenseDialog：900×800、标题栏 50 + 5px 间距、行高 40、详情边距 20。",
@@ -1641,8 +2057,8 @@ fn build_filedialog_page(g: &Gallery, p: &theme::Palette) -> gpui_kit::AnyElemen
                 .text_color(p.text_tips().to_hsla())
                 .child(
                     "DFileDialog（dtkwidget 仅对 QFileDialog 做薄封装，可见 UI 由 DDE 平台主题渲染）按 collections 截图复刻：\
-                     工具条 58（home / 返回前进 / 搜索·三视图·关闭）、侧栏 163.5（11 项，选中蓝胶囊）、\
-                     图标卡片 197.5×194、页脚（计数+滑杆 / 标题 / 文件名编辑+清除 / 取消·保存 / 格式行）。",
+                     工具条 58（home / 返回前进 / 搜索·三视图·关闭）、侧栏 163.5（11 项·42.25 行高，选中蓝胶囊）、\
+                     图标卡片 198×197.5、页脚 143/197（计数+143×29 滑杆 / 标题 53 / 文件名编辑+清除 / 取消·保存 / 格式行）。",
                 ),
         )
         .child(
@@ -1752,20 +2168,19 @@ fn build_tabbar_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElemen
 
     div()
         .id("tabbar-page")
+        .h(px(725.))
         .flex_1()
         .min_w(px(0.))
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("TabBar"))
         .child(
             div().text_size(px(13.)).text_color(p.text_tips().to_hsla()).child(
-                "DTabBar（chameleon CE_TabBarTab）：条高 40、tab 绘制 34 高/圆角 8、宽 = 文本 + \
-                 50（closable +10），选中 Highlight / hover 10% 前景 / 常态 ItemBackground；\
-                 关闭钮 22 槽仅选中/hover 显示；添加钮 36×36；拖拽超过 10px 重排（预览让位）；\
-                 拖入遮罩与插入闪烁 rgba(0,0,255,125)（500ms×3）。",
+                "DTabBar（chameleon CE_TabBarTab）：条高 40、tab 绘制 34 高/圆角 8、宽 = 文本 + 50（closable +10，16px 字体），选中 Highlight / hover 10% 前景 / 常态 ItemBackground；关闭钮 22 槽仅当前标签（文字右端淡出）；添加钮 36×36 渐变；拖拽 >10px 重排；拖入遮罩/闪烁 rgba(0,0,255,125)（500ms×3）。",
             ),
         )
         .child(bar)
@@ -1870,6 +2285,7 @@ fn build_message_page(
         .relative()
         .flex_1()
         .min_w(px(0.))
+        .h(px(725.))
         .child(
             div()
                 .flex_1()
@@ -2168,9 +2584,11 @@ fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyE
     use gpui_kit::{div, px, IntoElement, Styled};
 
     let viewer = g.viewer_state.clone();
+    // T47：按钮列 1:1 复刻 collections 示例（QVBoxLayout 拉伸到最宽 sizeHint
+    // 108×36；示例页可用高度下相邻按钮净距 16 = golden 实测）。
     let button = |id: &'static str, label: &'static str, action: Box<dyn Fn(&mut widgets::ImageViewerState)>| {
         let st = viewer.clone();
-        div().flex().w(px(112.)).child(
+        div().flex().w(px(108.)).child(
             PushButton::new(id, label)
                 .stretch()
                 .on_click(move |_, _, cx| {
@@ -2182,11 +2600,13 @@ fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyE
         )
     };
 
+    // 文案与 collections imageviewerexample.cpp 逐字一致（第 4 个按钮上游也写
+    // 「顺时针旋转」，实际连的是 rotateCounterclockwise——示例 bug 照搬）。
     let buttons = vec![
         button("iv-fit", "适应窗口", Box::new(|s| s.fit_to_widget())),
-        button("iv-normal", "1:1 视图", Box::new(|s| s.fit_normal_size())),
+        button("iv-normal", "1:1视图", Box::new(|s| s.fit_normal_size())),
         button("iv-cw", "顺时针旋转", Box::new(|s| s.rotate_clockwise())),
-        button("iv-ccw", "逆时针旋转", Box::new(|s| s.rotate_counterclockwise())),
+        button("iv-ccw", "顺时针旋转", Box::new(|s| s.rotate_counterclockwise())),
         button("iv-crop-begin", "开始裁剪", Box::new(|s| s.begin_crop())),
         button("iv-crop-end", "结束裁剪", Box::new(|s| s.end_crop())),
         button("iv-reset", "复位", Box::new(|s| s.reset_all())),
@@ -2194,12 +2614,14 @@ fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyE
 
     div()
         .id("imageviewer-page")
+        .h(px(725.))
         .flex_1()
         .min_w(px(0.))
         .flex()
         .flex_col()
         .gap(px(16.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(
             div()
@@ -2217,7 +2639,7 @@ fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyE
             div()
                 .flex()
                 .gap(px(20.))
-                .child(div().flex().flex_col().gap(px(8.)).children(buttons))
+                .child(div().flex().flex_col().gap(px(16.)).children(buttons))
                 .child(
                     div()
                         .flex()
@@ -2272,34 +2694,92 @@ fn load_sample_image() -> Option<image::RgbaImage> {
 /// collections 示例中 titlebar2 的背景图：550×70 从 (-10,-5) 铺在 530×50 的
 /// 标题栏后（dtkwidget examples/collections/images/example/background.png，
 /// 2x 资源，object-fit cover）。
-fn movie_titlebar_background() -> Arc<gpui_kit::RenderImage> {
+fn movie_titlebar_background(dark: bool) -> Arc<gpui_kit::RenderImage> {
     use std::sync::OnceLock;
-    static IMG: OnceLock<Arc<gpui_kit::RenderImage>> = OnceLock::new();
-    IMG.get_or_init(|| {
-        let bytes = include_bytes!("../assets/movie-background.png");
-        let rgba = image::load_from_memory(bytes)
-            .expect("movie-background.png 解码失败")
-            .to_rgba8();
-        Arc::new(gpui_kit::RenderImage::new(vec![
-            icons::render::to_gpui_frame(image::Frame::new(rgba)),
-        ]))
-    })
+    static IMAGES: OnceLock<[Arc<gpui_kit::RenderImage>; 2]> = OnceLock::new();
+    // QLabel 550×70 setScaledContents：源 1098×140 → 2:1 平滑缩放。T54 已证明
+    // Qt SmoothTransformation = Hamming 窗 sinc（此处 2:1 近似 2×2 box），且透明
+    // 图必须先合成到页面底色再重采样。
+    let bg = |dark: bool| if dark { [0x25, 0x25, 0x25] } else { [0xF8, 0xF8, 0xF8] };
+    IMAGES.get_or_init(|| {
+        [
+            load_scaled_picture_smooth(
+                include_bytes!("../assets/movie-background.png"),
+                550.0,
+                70.0,
+                bg(false),
+                "movie-background.png",
+            ),
+            load_scaled_picture_smooth(
+                include_bytes!("../assets/movie-background.png"),
+                550.0,
+                70.0,
+                bg(true),
+                "movie-background.png",
+            ),
+        ]
+    })[usize::from(dark)]
     .clone()
+}
+
+/// collections 的 `QIcon::fromTheme(name)`：Qt 走 XDG 图标主题引擎，**不是** DTK 的
+/// DCI 优先查找链。T55 探针：bloom/apps/32/preferences-system.svg 栅格化到 32 与
+/// golden 逐像素 mean 2.3，而 DCI（bloom 96→32 层）mean 62（齿轮细节/色阶不同）。
+fn xdg_theme_icon(name: &str, size: f64, dark: bool) -> gpui_kit::AnyElement {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static IMGS: OnceLock<Mutex<HashMap<(String, u32), Option<Arc<gpui_kit::RenderImage>>>>> =
+        OnceLock::new();
+    let target = ((size * ui_scale()).round() as u32).max(1);
+    let theme = icons::lookup::icon_theme_name(dark);
+    let map = IMGS.get_or_init(|| Mutex::new(HashMap::new()));
+    let image = map
+        .lock()
+        .unwrap()
+        .entry((format!("{theme}/{name}"), target))
+        .or_insert_with(|| {
+            let path = icons::lookup::find_xdg_icon(name, theme, size.round() as u32)?;
+            let bytes = std::fs::read(path).ok()?;
+            icons::render::rasterize_svg(&bytes, None, target).map(|frame| {
+                Arc::new(gpui_kit::RenderImage::new(vec![
+                    icons::render::to_gpui_frame(frame),
+                ]))
+            })
+        })
+        .clone();
+    match image {
+        Some(img) => gpui_kit::img(img)
+            .w(px(size as f32))
+            .h(px(size as f32))
+            .into_any_element(),
+        None => DtkIcon::from_theme(name)
+            .size(px(size as f32))
+            .into_any_element(),
+    }
 }
 
 /// collections 的 titlebar2 图标 `movie-logo.svg`（`:/images/example/movie-logo.svg`，
 /// 130×131 蓝色圆 + 播放三角）。
 fn movie_logo(size: f64) -> gpui_kit::AnyElement {
-    use std::sync::OnceLock;
-    static IMG: OnceLock<Option<Arc<gpui_kit::RenderImage>>> = OnceLock::new();
-    let image = IMG.get_or_init(|| {
-        let bytes = include_bytes!("../assets/movie-logo.svg");
-        icons::render::rasterize_svg(bytes, None, 128).map(|frame| {
-            Arc::new(gpui_kit::RenderImage::new(vec![
-                icons::render::to_gpui_frame(frame),
-            ]))
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    // T35：按实际显示尺寸栅格化（原固定 128px 再 GPU 缩小会锯齿），按尺寸缓存
+    static IMGS: OnceLock<Mutex<HashMap<u32, Option<Arc<gpui_kit::RenderImage>>>>> = OnceLock::new();
+    let target = ((size * ui_scale()).round() as u32).max(1);
+    let map = IMGS.get_or_init(|| Mutex::new(HashMap::new()));
+    let image = map
+        .lock()
+        .unwrap()
+        .entry(target)
+        .or_insert_with(|| {
+            let bytes = include_bytes!("../assets/movie-logo.svg");
+            icons::render::rasterize_svg(bytes, None, target).map(|frame| {
+                Arc::new(gpui_kit::RenderImage::new(vec![
+                    icons::render::to_gpui_frame(frame),
+                ]))
+            })
         })
-    });
+        .clone();
     match image {
         Some(image) => gpui_kit::img(image.clone())
             .w(px(size as f32))
@@ -2317,7 +2797,7 @@ fn movie_logo(size: f64) -> gpui_kit::AnyElement {
 ///
 /// 对照 Qt collections 的 Window 页（golden/05-Window.png）：标题栏样式区
 /// 是 530×50 的独立标题栏（上圆角 18 + 1px FrameBorder，ExampTitlebar 画法）
-/// 四只；下方 DMainWindow 用实时窗口演示：18px 圆角窗口壳 + 客户端阴影、
+/// 四只；下方 DMainWindow 用实时窗口演示：12px 圆角窗口壳 + 客户端阴影、
 /// 标题栏菜单、窗口三键（hover/press）、侧边栏开合、全屏自动隐藏标题栏。
 fn build_window_page(
     g: &mut Gallery,
@@ -2340,7 +2820,9 @@ fn build_window_page(
     // ---- 标题栏样式区（collections 的 ExampTitlebar：530×50）
     // 图标尺寸随尺寸模式：紧凑 24 / 普通 32（dtitlebar.cpp DefaultIconHeight）
     let titlebar_icon = widgets::titlebar_icon_size_for(size_mode);
-    let app_icon = || DtkIcon::from_theme("preferences-system").size(px(titlebar_icon as f32));
+    let dark_theme = p.color_type == ColorType::Dark;
+    // collections 用 QIcon::fromTheme（XDG 图标引擎），不是 DTK DCI 链（T55 探针）。
+    let app_icon = || xdg_theme_icon("preferences-system", titlebar_icon, dark_theme);
     let opaque = |id: &'static str, buttons: Vec<WindowButton>| {
         div().w(px(530.)).child(
             Titlebar::new(id)
@@ -2355,7 +2837,12 @@ fn build_window_page(
 
     // 变体 2：透明标题栏 + 背景（collections 用剧照，这里用深色渐变近似），
     // 左侧自定义标题控件（标题在图标之后、居中区之外）。
+    // collections：`addWidget(QLabel("avatar…"), Qt::AlignLeft)`；QLabel 用应用默认
+    // 字体 Regular、不换行、超出自身 rect 截断（T55：左区 325 = 530 − 右 200 − 间距 5）。
     let movie_caption = div()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .font_weight(gpui_kit::FontWeight::NORMAL)
         .text_size(px(16.))
         .line_height(px(24.))
         .text_color(p.text().to_hsla())
@@ -2363,8 +2850,8 @@ fn build_window_page(
     let bar2 = div()
         .relative()
         .w(px(530.))
-        .rounded_tl(px(widgets::WINDOW_RADIUS as f32))
-        .rounded_tr(px(widgets::WINDOW_RADIUS as f32))
+        .rounded_tl(px(widgets::TITLEBAR_FRAME_RADIUS as f32))
+        .rounded_tr(px(widgets::TITLEBAR_FRAME_RADIUS as f32))
         .overflow_hidden()
         // collections：QLabel 550×70 放在 (-10,-5)，setScaledContents(true)。
         .child(
@@ -2375,16 +2862,16 @@ fn build_window_page(
                 .w(px(550.))
                 .h(px(70.))
                 .child(
-                    gpui_kit::img(movie_titlebar_background())
+                    gpui_kit::img(movie_titlebar_background(dark_theme))
                         .w_full()
                         .h_full()
-                        .object_fit(gpui_kit::ObjectFit::Cover),
+                        .object_fit(gpui_kit::ObjectFit::Fill),
                 ),
         )
         .child(
             Titlebar::new("win-style-2")
                 .icon(movie_logo(titlebar_icon))
-                .left(300.0, movie_caption)
+                .left(278.0, movie_caption)
                 .buttons(default_window_buttons(true))
                 .framed(true)
                 .transparent(true),
@@ -2458,7 +2945,7 @@ fn build_window_page(
     // 窗口内容区
     let content = div()
         .absolute()
-        .left(px((if sidebar_open { sidebar_w + 1.0 } else { 0.0 }) as f32))
+        .left(px((if sidebar_open { sidebar_w } else { 0.0 }) as f32))
         .top(px(content_top as f32))
         .right(px(0.))
         .bottom(px(0.))
@@ -2478,7 +2965,7 @@ fn build_window_page(
                 .text_size(px(13.))
                 .text_color(p.text_tips().to_hsla())
                 .child(
-                    "窗口壳：18px 圆角 + 1px 8% 边框 + 客户端阴影（radius 20 / offset (0,4) / α .35）。\
+                    "窗口壳：12px 圆角 + 1px 8% 边框 + 客户端阴影（radius 20 / offset (0,4) / α .35）。\
                      标题栏：图标 32、侧边栏钮、中央标题、菜单与窗口三键（50×50）。",
                 ),
         )
@@ -2577,7 +3064,7 @@ fn build_window_page(
                     g.win_status = SharedString::from(if g.win_maximized {
                         "已最大化：圆角与阴影取消"
                     } else {
-                        "已还原：18px 圆角 + 客户端阴影"
+                        "已还原：12px 圆角 + 客户端阴影"
                     });
                     cx.notify();
                 });
@@ -2635,13 +3122,17 @@ fn build_window_page(
                 .top(px(if titlebar_shown { tb_h as f32 } else { 0. }))
                 .bottom(px(0.))
                 .w(px(sidebar_w as f32))
-                .bg(p.button().to_hsla())
+                // DMainWindow 的侧边栏背景 = DBlurEffectWidget；无模糊合成器时回退
+                // #D2D2D2/#202020（T55 探针标题栏条带 211 同源）
+                .bg(widgets::titlebar_sidebar_strip_color(p).to_hsla())
                 .child(nav),
         );
         win_root = win_root.child(
             div()
                 .absolute()
-                .left(px(sidebar_w as f32))
+                // DVerticalLine 是侧边栏的最后一列（探针 x=199 为 10% 前景，
+                // 内容从 x=200 起）
+                .left(px((sidebar_w - 1.0) as f32))
                 .top(px(if titlebar_shown { tb_h as f32 } else { 0. }))
                 .bottom(px(0.))
                 .w(px(1.))
@@ -2685,8 +3176,10 @@ fn build_window_page(
             .child(
                 div()
                     .absolute()
+                    // QMenu::popup(optionButton.bottomLeft) 实际落在标题栏底 −1
+                    //（T55 探针 rel-to-window y=49）
                     .left(px(menu_left as f32))
-                    .top(px(tb_h as f32))
+                    .top(px((tb_h - 1.0) as f32))
                     .child(
                         TitlebarMenu::new("win-demo-menu")
                             .items(vec![
@@ -2915,7 +3408,7 @@ fn build_window_page(
                 .text_color(p.text_tips().to_hsla())
                 .child(
                     "主窗口：标题栏（50/40，图标 32/24，紧凑/普通）+ 内容区 + 可选侧边栏；\
-                     窗口壳 18px 圆角、1px 8% 边框、客户端阴影 24px 边距。\
+                     窗口壳 12px 圆角、1px 8% 边框、客户端阴影 24px 边距。\
                      点菜单钮打开 QMenu；悬停/按下三键看状态；双击标题栏最大化；关闭后可重新打开。",
                 ),
         )
@@ -2977,8 +3470,26 @@ fn build_sizemode_page(
     use theme::SizeMode;
     use widgets::sizemode as sm;
 
-    let compact = cx.dtk_theme().size_mode() == SizeMode::Compact;
+    let mode = cx.dtk_theme().size_mode();
+    let compact = mode == SizeMode::Compact;
     let device_scale = f64::from(window.scale_factor());
+    let (c_mode, n_mode) = (SizeMode::Compact, SizeMode::Normal);
+
+    // ---- 数字格式化（整值不带小数点）
+    let num = |v: f64| -> String {
+        if (v - v.round()).abs() < 1e-9 { format!("{v:.0}") } else { format!("{v}") }
+    };
+    let size2 = |w: f64, h: f64| -> String { format!("{}×{}", num(w), num(h)) };
+    let slash2 = |a: f64, b: f64| -> String { format!("{}/{}", num(a), num(b)) };
+    let wh = |t: (f64, f64)| size2(t.0, t.1);
+    let shadow = |m: SizeMode| -> String {
+        format!(
+            "{}/{}/{}",
+            num(sm::floating_widget_shadow_radius(m)),
+            num(sm::floating_widget_shadow_offset_y(m)),
+            num(sm::floating_widget_shadow_margins(m))
+        )
+    };
 
     let switcher = ButtonBox::new(
         "sizemode-switch",
@@ -2991,159 +3502,255 @@ fn build_sizemode_page(
     .on_change({
         let h = g.handle.clone();
         move |idx, window, cx| {
-            let mode = if *idx == 1 {
-                SizeMode::Compact
-            } else {
-                SizeMode::Normal
-            };
+            let mode = if *idx == 1 { SizeMode::Compact } else { SizeMode::Normal };
             DtkTheme::set_size_mode(cx, mode);
             window.refresh();
             let _ = h.update(cx, |_, cx| cx.notify());
         }
     });
 
-    // 指标表：紧凑 / 普通两列取自 sizemode 单一真值表。
-    let rows: Vec<(&str, String, String)> = vec![
+    // ---- 样例行的当前尺寸标注（与右侧 sizeHint 表同源）
+    let button_h = sm::push_button_height(mode, sm::APP_FONT_LINE_HEIGHT);
+    let icon_side = sm::icon_button_size(mode, 16.0);
+    let switch_wh = wh(sm::switch_button_size(mode));
+    let progress_h = sm::progress_bar_height(mode, true);
+    let edit_h = sm::line_edit_height(mode, sm::APP_FONT_LINE_HEIGHT);
+
+    // ---- 左表：随模式切换的 PM 指标（T59 探针逐项复核）
+    let rows_variant: Vec<(&str, String, String)> = vec![
         (
-            "PM_FrameRadius（圆角）",
-            sm::frame_radius(SizeMode::Compact).to_string(),
-            sm::frame_radius(SizeMode::Normal).to_string(),
+            "PM_FrameRadius / LayoutMargin",
+            num(sm::frame_radius(c_mode)),
+            num(sm::frame_radius(n_mode)),
         ),
         (
-            "PM_ButtonMinimizedSize（按钮/输入框高）",
-            sm::button_minimized_size(SizeMode::Compact).to_string(),
-            sm::button_minimized_size(SizeMode::Normal).to_string(),
+            "PM_Layout H/V Spacing",
+            num(sm::layout_spacing(c_mode)),
+            num(sm::layout_spacing(n_mode)),
         ),
         (
-            "PM_SwitchButtonHandle（开关柄）",
-            format!("{:?}", sm::switch_button_handle_size(SizeMode::Compact)),
-            format!("{:?}", sm::switch_button_handle_size(SizeMode::Normal)),
+            "PM_ButtonMinimizedSize（最小高）",
+            num(sm::button_minimized_size(c_mode)),
+            num(sm::button_minimized_size(n_mode)),
         ),
         (
-            "PM_FloatingWidgetShadow（半径/偏移/边距）",
-            format!(
-                "{}/{}/{}",
-                sm::floating_widget_shadow_radius(SizeMode::Compact),
-                sm::floating_widget_shadow_offset_y(SizeMode::Compact),
-                sm::floating_widget_shadow_margins(SizeMode::Compact)
+            "PM_SwitchButtonHandle（宽×高）",
+            wh(sm::switch_button_handle_size(c_mode)),
+            wh(sm::switch_button_handle_size(n_mode)),
+        ),
+        (
+            "Switch 轨道（宽×高）",
+            wh(sm::switch_button_groove_size(c_mode)),
+            wh(sm::switch_button_groove_size(n_mode)),
+        ),
+        (
+            "FloatingWidgetShadow（R/O/M）",
+            shadow(c_mode),
+            shadow(n_mode),
+        ),
+        (
+            "PM_SliderLength（柄长）",
+            num(sm::slider_length(c_mode)),
+            num(sm::slider_length(n_mode)),
+        ),
+        (
+            "PM_SliderControlThickness（柄厚）",
+            num(sm::slider_control_thickness(c_mode)),
+            num(sm::slider_control_thickness(n_mode)),
+        ),
+        (
+            "PM_MenuButtonIndicator",
+            num(sm::menu_button_indicator(c_mode)),
+            num(sm::menu_button_indicator(n_mode)),
+        ),
+        (
+            "PM_TabBarTabH/VSpace",
+            num(sm::tab_bar_h_space(c_mode)),
+            num(sm::tab_bar_h_space(n_mode)),
+        ),
+        (
+            "DLineEdit icon / sideBtn",
+            slash2(
+                sm::line_edit_icon_size(c_mode),
+                sm::line_edit_side_button_width(c_mode),
             ),
-            format!(
-                "{}/{}/{}",
-                sm::floating_widget_shadow_radius(SizeMode::Normal),
-                sm::floating_widget_shadow_offset_y(SizeMode::Normal),
-                sm::floating_widget_shadow_margins(SizeMode::Normal)
+            slash2(
+                sm::line_edit_icon_size(n_mode),
+                sm::line_edit_side_button_width(n_mode),
             ),
         ),
         (
-            "PM_LayoutMargin / Spacing",
-            format!(
-                "{}/{}",
-                sm::layout_margin(SizeMode::Compact),
-                sm::layout_spacing(SizeMode::Compact)
-            ),
-            format!(
-                "{}/{}",
-                sm::layout_margin(SizeMode::Normal),
-                sm::layout_spacing(SizeMode::Normal)
-            ),
+            "DTitlebar height / icon",
+            slash2(sm::titlebar_height(c_mode), sm::titlebar_icon_size(c_mode)),
+            slash2(sm::titlebar_height(n_mode), sm::titlebar_icon_size(n_mode)),
         ),
         (
-            "PM_SliderLength × ControlThickness",
-            format!("{:?}", sm::slider_handle_size(SizeMode::Compact)),
-            format!("{:?}", sm::slider_handle_size(SizeMode::Normal)),
+            "DDialog 按钮竖线高",
+            num(sm::dialog_button_line_height(c_mode)),
+            num(sm::dialog_button_line_height(n_mode)),
         ),
         (
-            "DLineEdit iconSize / sideButtonWidth",
-            format!(
-                "{}/{}",
-                sm::line_edit_icon_size(SizeMode::Compact),
-                sm::line_edit_side_button_width(SizeMode::Compact)
-            ),
-            format!(
-                "{}/{}",
-                sm::line_edit_icon_size(SizeMode::Normal),
-                sm::line_edit_side_button_width(SizeMode::Normal)
-            ),
-        ),
-        (
-            "DTitlebar height / iconSize",
-            format!(
-                "{}/{}",
-                sm::titlebar_height(SizeMode::Compact),
-                sm::titlebar_icon_size(SizeMode::Compact)
-            ),
-            format!(
-                "{}/{}",
-                sm::titlebar_height(SizeMode::Normal),
-                sm::titlebar_icon_size(SizeMode::Normal)
-            ),
+            "DKeyLabel minHeight",
+            num(sm::key_label_min_height(c_mode)),
+            num(sm::key_label_min_height(n_mode)),
         ),
         (
             "DFloatingMessage icon / close",
-            format!(
-                "{}/{}",
-                sm::message_icon_size(SizeMode::Compact),
-                sm::message_close_size(SizeMode::Compact)
+            slash2(
+                sm::message_icon_size(c_mode),
+                sm::message_close_size(c_mode),
             ),
-            format!(
-                "{}/{}",
-                sm::message_icon_size(SizeMode::Normal),
-                sm::message_close_size(SizeMode::Normal)
+            slash2(
+                sm::message_icon_size(n_mode),
+                sm::message_close_size(n_mode),
             ),
         ),
         (
-            "DKeyLabel minHeight（实际 max(最小, 26)）",
-            sm::key_label_min_height(SizeMode::Compact).to_string(),
-            sm::key_label_min_height(SizeMode::Normal).to_string(),
+            "DToolTip 圆角（=FrameRadius）",
+            num(sm::tooltip_frame_radius(c_mode)),
+            num(sm::tooltip_frame_radius(n_mode)),
         ),
     ];
 
-    let header = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .h(px(30.))
-        .border_b_1()
-        .border_color(p.frame_border().to_hsla())
-        .text_size(px(12.))
-        .text_color(p.text_tips().to_hsla())
-        .child(div().w(px(300.)).child("指标"))
-        .child(div().w(px(110.)).child("紧凑"))
-        .child(div().w(px(110.)).child("普通"))
-        .child(div().child("当前"));
+    // ---- 右表：控件 sizeHint 实测（t59_sizemode 探针，DTK 6.7.47 + 12pt 字体）
+    let rows_widget: Vec<(&str, String, String)> = vec![
+        ("QPushButton \"OK\"", "48×28".into(), "52×36".into()),
+        ("DIconButton（icon 16）", "28×28".into(), "36×36".into()),
+        ("DLineEdit（text）", "152×30".into(), "152×36".into()),
+        ("DSwitchButton", "48×28".into(), "58×32".into()),
+        ("QProgressBar（200 宽）", "200×36".into(), "200×40".into()),
+        ("DSpinBox", "129×34".into(), "141×40".into()),
+        ("DSlider（200 宽）", "200×28".into(), "200×32".into()),
+        ("DTitlebar", "118×40".into(), "144×50".into()),
+        ("DTabBar（2 标签）", "217×28".into(), "237×36".into()),
+        ("DMenu（长项）", "180×114".into(), "188×114".into()),
+    ];
 
-    let table = rows.into_iter().map(|(name, compact_v, normal_v)| {
-        let cur = if compact { compact_v.clone() } else { normal_v.clone() };
-        div()
+    // ---- 表格构建：三列（指标 / 紧凑 / 普通），当前模式列整列高亮。
+    let build_table = |title: &'static str, name_w: f32, rows: &[(&str, String, String)]| {
+        let tips = p.text_tips().to_hsla();
+        let accent = p.highlight().to_hsla();
+        let head = div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(28.))
+            .h(px(26.))
             .border_b_1()
             .border_color(p.frame_border().to_hsla())
             .text_size(px(12.))
-            .text_color(p.text().to_hsla())
-            .child(div().w(px(300.)).child(name.to_string()))
-            .child(div().w(px(110.)).child(compact_v))
-            .child(div().w(px(110.)).child(normal_v))
             .child(
                 div()
-                    .text_color(p.highlight().to_hsla())
-                    .child(cur),
+                    .w(px(name_w))
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .text_color(p.text().to_hsla())
+                    .child(title),
             )
-    });
+            .child(div().w(px(80.)).text_color(if compact { accent } else { tips }).child("紧凑"))
+            .child(div().w(px(80.)).text_color(if compact { tips } else { accent }).child("普通"));
+        let body = rows.iter().map(move |(name, compact_v, normal_v)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .h(px(20.))
+                .border_b_1()
+                .border_color(p.frame_border().to_hsla())
+                .text_size(px(12.))
+                .text_color(p.text().to_hsla())
+                .child(div().w(px(name_w)).child((*name).to_string()))
+                .child(
+                    div()
+                        .w(px(80.))
+                        .when(compact, |d| d.text_color(accent))
+                        .child(compact_v.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(80.))
+                        .when(!compact, |d| d.text_color(accent))
+                        .child(normal_v.clone()),
+                )
+        });
+        div().flex().flex_col().child(head).children(body).into_any_element()
+    };
+    let tables = div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(16.))
+        .child(div().w(px(384.)).child(build_table("PM 指标（随模式切换）", 224., &rows_variant)))
+        .child(div().w(px(340.)).child(build_table("控件 sizeHint（t59 探针）", 180., &rows_widget)));
+
+    let constants = div()
+        .w(px(724.))
+        .text_size(px(12.))
+        .line_height(px(18.))
+        .text_color(p.text_tips().to_hsla())
+        .child(
+            "固定值（与模式无关）：TopLevelWindowRadius 18、ContentsMargins/Spacing 10、\
+             FocusBorder 2、FrameMargins 1、Shadow 0/0/1、Indicator 16、TickmarkOffset 14、\
+             ScrollBarSliderMin 36、LineEditIcon 20（+3）、Small/Button/ListView·Large/\
+             IconView/ToolBar icon 14/16/24/32/16、ButtonMargin 8、MenuBar 6/10/6、\
+             MenuHMargin 0 / MenuVMargin 8、TabBarBase 1 / Overlap 0、ToolTip 300。",
+        );
 
     let noop = |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| {};
+    let caption = move |text: String| {
+        div()
+            .mt(px(3.))
+            .text_size(px(11.))
+            .text_color(p.text_tips().to_hsla())
+            .child(text)
+    };
     let samples = div()
         .flex()
         .flex_row()
-        .items_center()
-        .gap(px(16.))
-        .child(PushButton::new("sm-push", "DTK 按钮").on_click(noop))
-        .child(IconButton::new("sm-icon", DtkIcon::from_theme("search")))
-        .child(SwitchButton::new("sm-switch").checked(true))
-        .child(ProgressBar::new("sm-progress").value(45.).width(200.))
-        .child(div().w(px(220.)).child(line_edit(&g.line_state, cx)));
+        .items_end()
+        .gap(px(18.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(PushButton::new("sm-push", "DTK 按钮").on_click(noop))
+                .child(caption(format!("{} 高", num(button_h)))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    IconButton::new("sm-icon", DtkIcon::from_theme("search"))
+                        .flat(false)
+                        .circle(false),
+                )
+                .child(caption(size2(icon_side, icon_side))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(SwitchButton::new("sm-switch").checked(true))
+                .child(caption(switch_wh)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(ProgressBar::new("sm-progress").value(45.).format("45%").width(200.))
+                .child(caption(format!("{} 高", num(progress_h)))),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(div().w(px(220.)).child(line_edit(&g.line_state, cx)))
+                .child(caption(format!("{} 高", num(edit_h)))),
+        );
 
     let hidpi_text = format!(
         "device_scale = {device_scale:.2}x；1px 分隔线 → {} 设备像素（对齐 {:.3} 逻辑 px）；\
@@ -3154,22 +3761,24 @@ fn build_sizemode_page(
         sm::icon_layer_ratio(device_scale)
     );
 
+    let mode_text = if compact { "紧凑" } else { "普通" };
     let note = div()
-        .w(px(740.))
+        .w(px(748.))
         .text_size(px(13.))
         .line_height(px(20.))
         .text_color(p.text_tips().to_hsla())
-        .child(
-            "切换后全局生效：圆角/按钮高/开关/列表边距/对话框/消息/标题栏/输入框图标等按 \
-             DSizeModeHelper::element 取值；Qt collections 的 16 页基准截图均为普通模式。",
-        )
-        .child(div().mt(px(4.)).child(hidpi_text));
+        .child(format!(
+            "当前 {mode_text}模式：切换后全局生效（圆角/按钮/输入框/开关/滑条/标签条/对话框/\
+             消息/标题栏/输入框图标等按 DSizeModeHelper::element 取值）。T59 探针复核：\
+             PM_ButtonMinimizedSize 24/36 只是最小高，实际按钮 28/36、输入框 30/36。"
+        ))
+        .child(div().mt(px(2.)).child(hidpi_text));
 
     div()
         .id("sizemode-page")
         .flex()
         .flex_col()
-        .gap(px(14.))
+        .gap(px(10.))
         .p(px(20.))
         .h(px(725.))
         .overflow_y_scroll()
@@ -3181,9 +3790,2458 @@ fn build_sizemode_page(
         )
         .child(note)
         .child(samples)
-        .child(header)
-        .child(div().flex().flex_col().children(table))
         .child(switcher)
+        .child(tables)
+        .child(constants)
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Menu 页（T30）
+// ---------------------------------------------------------------------------
+
+/// collections 的 DMenu 示例图片（0..3 = DMenuPicture_1..4，4 = DMenu.png）。
+///
+/// 资源为 Qt 官方 `examples/collections/images/example/` 原图（含透明边距），
+/// 显示尺寸照 menuexample.cpp 的 `setFixedSize`：182×400 / 182×391 / 162×211 /
+/// 350×113 / 550×373（`ScaledContents` → 忽略宽高比拉伸）。
+/// T35：读 gallery --scale 写入的 GPUI_X11_SCALE_FACTOR（gpui-pre X11 后端唯一认的缩放）。
+fn ui_scale() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| {
+        std::env::var("GPUI_X11_SCALE_FACTOR")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(1.0)
+    })
+}
+
+/// T35：静态图按显示尺寸 CPU 平滑预缩放（Lanczos3）。Qt `setScaledContents` 的
+/// 重采样在 CPU 光栅化时完成；gpui 把原图交给 GPU 双线性采样且无 mipmap，
+/// 2~2.5:1 降采样会产生楼梯锯齿（dmenu 卡片 448→182 = 2.46:1 实测最重）。
+fn load_scaled_picture(
+    bytes: &[u8],
+    disp_w: f64,
+    disp_h: f64,
+    what: &str,
+) -> Arc<gpui_kit::RenderImage> {
+    let rgba = image::load_from_memory(bytes)
+        .unwrap_or_else(|e| panic!("{what} 解码失败: {e}"))
+        .to_rgba8();
+    let w = ((disp_w * ui_scale()).round() as u32).max(1);
+    let h = ((disp_h * ui_scale()).round() as u32).max(1);
+    let scaled = if rgba.width() == w && rgba.height() == h {
+        rgba
+    } else {
+        image::imageops::resize(&rgba, w, h, image::imageops::FilterType::Lanczos3)
+    };
+    Arc::new(gpui_kit::RenderImage::new(vec![
+        icons::render::to_gpui_frame(image::Frame::new(scaled)),
+    ]))
+}
+
+/// T54：Qt `QPixmap::scaled(..., SmoothTransformation)` 的等价实现。
+///
+/// 探针标定（`tools/probe/t54_menu.cpp` 的 `card1-scaledcontents-light.png`
+/// 与 golden 零差）：Qt 的平滑缩放 = **Hamming 窗 sinc** 重采样（kernel:
+/// `sinc(x)·(0.54+0.46cos πx)`，support = 1×缩放比，逐轴归一化权重）。
+/// 对 DMenuPicture_1 448×982→182×400 与 Qt 输出 mean|Δ|≈0.35（Lanczos3 1.0、
+/// 双线性 1.07、最近邻 3.1）。源图带 alpha：先合成到 `bg`（所在页面底色）
+/// 再重采样——Qt 侧 pixmap 的透明区最终也落在同一底色上；直接在 RGBA 上
+/// 卷积会把透明黑渗进边缘（旧 Lanczos 实现卡片 diff 3.2 的主因）。
+fn resize_hamming(rgba: &image::RgbaImage, w: u32, h: u32, bg: [u8; 3]) -> image::RgbaImage {
+    fn hamming(x: f64) -> f64 {
+        if x == 0.0 {
+            return 1.0;
+        }
+        let x = x.abs();
+        if x >= 1.0 {
+            return 0.0;
+        }
+        let px = std::f64::consts::PI * x;
+        px.sin() / px * (0.54 + 0.46 * px.cos())
+    }
+    fn coeffs(src: usize, dst: u32) -> Vec<Vec<(usize, f64)>> {
+        let scale = src as f64 / dst as f64;
+        let support = scale;
+        (0..dst as usize)
+            .map(|i| {
+                let center = (i as f64 + 0.5) * scale;
+                let lo = ((center - support + 0.5) as isize).max(0) as usize;
+                let hi = ((center + support + 0.5) as usize).min(src);
+                let mut ws: Vec<(usize, f64)> = (lo..hi)
+                    .map(|x| (x, hamming((x as f64 - center + 0.5) / scale)))
+                    .collect();
+                let total: f64 = ws.iter().map(|(_, w)| w).sum();
+                if total != 0.0 {
+                    for (_, w) in ws.iter_mut() {
+                        *w /= total;
+                    }
+                }
+                ws
+            })
+            .collect()
+    }
+    let (sw, sh) = (rgba.width() as usize, rgba.height() as usize);
+    let cw = coeffs(sw, w);
+    let ch = coeffs(sh, h);
+    // 合成到 bg（f64 累加，避免通道分别取整）
+    let mut src = vec![[0.0f64; 3]; sw * sh];
+    for (i, px) in rgba.pixels().enumerate() {
+        let a = f64::from(px[3]) / 255.0;
+        for c in 0..3 {
+            src[i][c] = f64::from(px[c]) * a + f64::from(bg[c]) * (1.0 - a);
+        }
+    }
+    let mut tmp = vec![[0.0f64; 3]; w as usize * sh];
+    for y in 0..sh {
+        for (i, ws) in cw.iter().enumerate() {
+            let mut acc = [0.0f64; 3];
+            for &(x, wt) in ws {
+                let p = src[y * sw + x];
+                for c in 0..3 {
+                    acc[c] += p[c] * wt;
+                }
+            }
+            tmp[y * w as usize + i] = acc;
+        }
+    }
+    let mut out = image::RgbaImage::new(w, h);
+    for (j, ws) in ch.iter().enumerate() {
+        for x in 0..w as usize {
+            let mut acc = [0.0f64; 3];
+            for &(y, wt) in ws {
+                let p = tmp[y * w as usize + x];
+                for c in 0..3 {
+                    acc[c] += p[c] * wt;
+                }
+            }
+            let px = image::Rgba([
+                acc[0].round().clamp(0.0, 255.0) as u8,
+                acc[1].round().clamp(0.0, 255.0) as u8,
+                acc[2].round().clamp(0.0, 255.0) as u8,
+                255,
+            ]);
+            out.put_pixel(x as u32, j as u32, px);
+        }
+    }
+    out
+}
+
+/// Qt 平滑缩放 + 底色合成版静态图（T54；Menu 页四卡与 DMenu.png）。
+fn load_scaled_picture_smooth(
+    bytes: &[u8],
+    disp_w: f64,
+    disp_h: f64,
+    bg: [u8; 3],
+    what: &str,
+) -> Arc<gpui_kit::RenderImage> {
+    let rgba = image::load_from_memory(bytes)
+        .unwrap_or_else(|e| panic!("{what} 解码失败: {e}"))
+        .to_rgba8();
+    let w = ((disp_w * ui_scale()).round() as u32).max(1);
+    let h = ((disp_h * ui_scale()).round() as u32).max(1);
+    let scaled = if rgba.width() == w && rgba.height() == h {
+        rgba
+    } else {
+        resize_hamming(&rgba, w, h, bg)
+    };
+    Arc::new(gpui_kit::RenderImage::new(vec![
+        icons::render::to_gpui_frame(image::Frame::new(scaled)),
+    ]))
+}
+
+fn dmenu_picture(index: usize, dark: bool) -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    // 两种主题各一套缓存（透明边距按页面底色合成，切主题后必须重算）
+    static IMAGES: OnceLock<[Vec<Arc<gpui_kit::RenderImage>>; 2]> = OnceLock::new();
+    let all = IMAGES.get_or_init(|| {
+        const SOURCES: [&[u8]; 5] = [
+            include_bytes!("../assets/dmenu-picture-1.png"),
+            include_bytes!("../assets/dmenu-picture-2.png"),
+            include_bytes!("../assets/dmenu-picture-3.png"),
+            include_bytes!("../assets/dmenu-picture-4.png"),
+            include_bytes!("../assets/dmenu.png"),
+        ];
+        // 显示尺寸 = Menu 页四卡 + DMenu.png（T30）
+        const DISPLAY: [(f64, f64); 5] = [
+            (182., 400.),
+            (182., 391.),
+            (162., 211.),
+            (350., 113.),
+            (550., 373.),
+        ];
+        let bg = |dark: bool| if dark { [0x25, 0x25, 0x25] } else { [0xF8, 0xF8, 0xF8] };
+        [
+            SOURCES
+                .iter()
+                .enumerate()
+                .map(|(i, bytes)| {
+                    load_scaled_picture_smooth(
+                        bytes,
+                        DISPLAY[i].0,
+                        DISPLAY[i].1,
+                        bg(false),
+                        "collections DMenu 图片",
+                    )
+                })
+                .collect(),
+            SOURCES
+                .iter()
+                .enumerate()
+                .map(|(i, bytes)| {
+                    load_scaled_picture_smooth(
+                        bytes,
+                        DISPLAY[i].0,
+                        DISPLAY[i].1,
+                        bg(true),
+                        "collections DMenu 图片",
+                    )
+                })
+                .collect(),
+        ]
+    });
+    all[usize::from(dark)][index].clone()
+}
+
+/// 右键命中区（menuexample.cpp）：`QRect(278,136,259,100) ∪ QRect(76,236,461,109)`。
+fn dmenu_region_contains(x: f64, y: f64) -> bool {
+    (278.0..537.0).contains(&x) && (136.0..236.0).contains(&y)
+        || (76.0..537.0).contains(&x) && (236.0..345.0).contains(&y)
+}
+
+/// 描边 alpha 往返曲线：QPropertyAnimation 1000ms 255→0，finished 后再 0→255。
+/// `t` 为 2000ms 归一化时间。
+fn dmenu_stroke_opacity(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 1.0 - 2.0 * t } else { 2.0 * t - 1.0 }
+}
+
+/// Menu 页：DMenu 静态菜单卡 + DMenu.png 描边动画 + 右键 QMenu（T30）。
+///
+/// 对照 Qt collections 的 Menu 页（golden/03-Menu.png）：
+/// - 四张静态卡片照 menuexample.cpp 的固定尺寸；三图底部对齐、等距分布
+///   （Qt `HBoxLayout` 对固定宽项在剩余空间内均分 → 首尾也有间距），
+///   中间 30、DMenu.png 前 70、末尾 30。
+/// - DMenu.png 悬停：`QPropertyAnimation` 以 `QColor(15,207,255)` 沿
+///   (76,236)→(278,236)→(278,136)→(537,136)→(537,345)→(76,345) 描边，
+///   255→0→255 循环（周期 2s），并在 (370,218) 画「右键点击空白区域」；
+///   离开后恢复满 alpha 静态描边（paintRegion 语义）。
+/// - 在描边区域右键弹出 QMenu（9 项 + 2 分隔线 + 3 个子菜单箭头），
+///   点击菜单项或菜单外关闭；子菜单不展开（与标题栏菜单一致）。
+fn build_menu_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{
+        div, img, point, px, Animation, AnimationExt as _, IntoElement, MouseButton, ObjectFit,
+        PathBuilder, Styled,
+    };
+
+    let dark = g.dark;
+    let picture = |index: usize, w: f64, h: f64| -> gpui_kit::AnyElement {
+        img(dmenu_picture(index, dark))
+            .flex_shrink_0()
+            .w(px(w as f32))
+            .h(px(h as f32))
+            .object_fit(ObjectFit::Fill)
+            .into_any_element()
+    };
+
+    const IMG_W: f64 = 550.0;
+    const IMG_H: f64 = 373.0;
+    let stroke_color: gpui_kit::Hsla = gpui_kit::rgba(0x0FCFFFFF).into();
+
+    // DMenu.png：悬停描边动画 + 右键弹出菜单的宿主。
+    let mut pane = div()
+        .id("dmenu-image")
+        .relative()
+        .flex_shrink_0()
+        .w(px(IMG_W as f32))
+        .h(px(IMG_H as f32))
+        .child(
+            img(dmenu_picture(4, dark))
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w(px(IMG_W as f32))
+                .h(px(IMG_H as f32))
+                .object_fit(ObjectFit::Fill),
+        );
+
+    pane = pane
+        .on_hover({
+            let h = g.handle.clone();
+            move |entered: &bool, _window, cx| {
+                let entered = *entered;
+                let _ = h.update(cx, |g, cx| {
+                    if g.menu_hovered != entered {
+                        g.menu_hovered = entered;
+                        if entered {
+                            g.menu_painted_once = true;
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_mouse_down(MouseButton::Right, {
+            let h = g.handle.clone();
+            move |event, _window, cx| {
+                let pos = (f64::from(event.position.x), f64::from(event.position.y));
+                let _ = h.update(cx, |g, cx| {
+                    let local = (
+                        pos.0 - g.menu_image_origin.0,
+                        pos.1 - g.menu_image_origin.1,
+                    );
+                    if dmenu_region_contains(local.0, local.1) {
+                        g.menu_painted_once = true;
+                        g.menu_popup = Some((
+                            pos.0 - g.menu_root_origin.0,
+                            pos.1 - g.menu_root_origin.1,
+                        ));
+                        cx.notify();
+                    }
+                });
+            }
+        });
+
+    // 图片原点（右键坐标 / 描边 canvas 的绝对坐标基准）：prepaint 写入。
+    pane = pane.child(
+        gpui_kit::canvas(
+            {
+                let h = g.handle.clone();
+                move |bounds, _window, cx| {
+                    let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                    let _ = h.update(cx, |g, _| g.menu_image_origin = origin);
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .w(px(IMG_W as f32))
+        .h(px(IMG_H as f32)),
+    );
+
+    // 描边层：菜单打开时 alpha=0（不可见）；悬停时动画往返；离开后满 alpha。
+    if g.menu_popup.is_none() && g.menu_painted_once {
+        let outline = move |bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+                            _: (),
+                            window: &mut gpui_kit::Window,
+                            _cx: &mut gpui_kit::App| {
+            let ox = f64::from(bounds.origin.x);
+            let oy = f64::from(bounds.origin.y);
+            let at = |x: f64, y: f64| point(px((ox + x) as f32), px((oy + y) as f32));
+            // Qt 的 paintRegion 不开抗锯齿：1px 折线精确覆盖像素列/行
+            // （探针实测 x=76 列、y=236 行的单像素线条），gpui 需 +0.5 半像素
+            // 对齐（T31/T33 教训）。
+            let mut path = PathBuilder::stroke(px(1.));
+            path.move_to(at(76.5, 236.5));
+            path.line_to(at(278.5, 236.5));
+            path.line_to(at(278.5, 136.5));
+            path.line_to(at(537.5, 136.5));
+            path.line_to(at(537.5, 345.5));
+            path.line_to(at(76.5, 345.5));
+            path.line_to(at(76.5, 236.5));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, stroke_color);
+            }
+        };
+        let overlay = div()
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w(px(IMG_W as f32))
+            .h(px(IMG_H as f32))
+            .child(gpui_kit::canvas(|_, _, _| (), outline))
+            .child(
+                // Qt `p.drawText(QPoint(370, 218), "右键点击空白区域")`：应用字体
+                // 16px，基线 218 → 墨迹 (371,204)-(496,219)（探针实测）。
+                div()
+                    .absolute()
+                    .left(px(370.))
+                    .top(px(199.))
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .text_color(stroke_color)
+                    .child("右键点击空白区域"),
+            );
+        pane = pane.child(if g.menu_hovered {
+            overlay
+                .with_animation(
+                    "dmenu-stroke",
+                    Animation::new(Duration::from_millis(2000)).repeat(),
+                    |el, t| el.opacity(dmenu_stroke_opacity(t)),
+                )
+                .into_any_element()
+        } else {
+            overlay.into_any_element()
+        });
+    }
+
+    let content = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_shrink_0()
+        .p(px(16.))
+        .child(
+            div()
+                .w_full()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child("DMenu"),
+        )
+        .child(
+            div()
+                .w_full()
+                .mt(px(6.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.text_tips().to_hsla())
+                .child(
+                    "DTK上经常用到的控件，主要出现在右\n键，DCombobox弹出，主菜单，搜索\n\
+                     框的补全等一些地方。带尖角的菜单有\n明确的指向，告诉用户这个菜单对应的\n\
+                     是哪个地方的。",
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .mt(px(4.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(p.text_tips().to_hsla())
+                .child(
+                    "交互：悬停大图播放 1s 渐隐描边循环；在蓝色描边区域右键弹出 QMenu\
+                     （子菜单只画箭头）。",
+                ),
+        )
+        .child(div().h(px(16.)))
+        // Qt：三图 HBox（spacing 10、AlignBottom；固定宽项在剩余空间内均分）。
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .justify_evenly()
+                .w_full()
+                .child(picture(0, 182.0, 400.0))
+                .child(picture(1, 182.0, 391.0))
+                .child(picture(2, 162.0, 211.0)),
+        )
+        .child(div().h(px(30.)))
+        .child(picture(3, 350.0, 113.0))
+        .child(div().h(px(70.)))
+        .child(pane)
+        .child(div().h(px(30.)));
+
+    // 内容区根：滚动内容 + 根几何（popup 坐标换算）+ 弹出菜单。
+    let mut root = div().flex_1().min_w(px(0.)).h_full().relative();
+    root = root.child(
+        gpui_kit::canvas(
+            {
+                let h = g.handle.clone();
+                move |bounds, _window, cx| {
+                    let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                    let size = (f64::from(bounds.size.width), f64::from(bounds.size.height));
+                    let _ = h.update(cx, |g, _| {
+                        g.menu_root_origin = origin;
+                        g.menu_root_size = size;
+                    });
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .w_full()
+        .h_full(),
+    );
+    root = root.child(
+        div()
+            .id("menu-page")
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w_full()
+            .h_full()
+            .overflow_y_scroll()
+            .child(content),
+    );
+
+    if let Some((click_x, click_y)) = g.menu_popup {
+        // 点击菜单外任意处关闭（QMenu popup 语义；第一下只负责关菜单）。
+        let close_left = {
+            let h = g.handle.clone();
+            move |_: &gpui_kit::MouseDownEvent,
+                  _: &mut gpui_kit::Window,
+                  cx: &mut gpui_kit::App| {
+                let _ = h.update(cx, |g, cx| g.close_menu_popup(cx));
+            }
+        };
+        let close_right = {
+            let h = g.handle.clone();
+            move |_: &gpui_kit::MouseDownEvent,
+                  _: &mut gpui_kit::Window,
+                  cx: &mut gpui_kit::App| {
+                let _ = h.update(cx, |g, cx| g.close_menu_popup(cx));
+            }
+        };
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w_full()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, close_left)
+                .on_mouse_down(MouseButton::Right, close_right),
+        );
+
+        // QMenu 从鼠标点向右下展开；越界时回拉到内容区内（Qt 的屏幕内收）。
+        // T54 探针：面板 188×308（文本最宽 128 + 60 = 188；8×2 + 9×32 + 2×2）。
+        const POPUP_W: f64 = 188.0;
+        const POPUP_H: f64 = 308.0;
+        let (root_w, root_h) = g.menu_root_size;
+        let mut x = click_x;
+        let mut y = click_y;
+        if root_w > 0.0 {
+            x = x.min((root_w - POPUP_W - 8.0).max(8.0));
+        }
+        if root_h > 0.0 {
+            y = y.min((root_h - POPUP_H - 8.0).max(8.0));
+        }
+        x = x.max(8.0);
+        y = y.max(8.0);
+
+        let items = vec![
+            TitlebarMenuItem::new("新建文件夹"),
+            TitlebarMenuItem::new("新建文档").submenu(),
+            TitlebarMenuItem::new("显示方式").submenu(),
+            TitlebarMenuItem::new("排序方式").submenu(),
+            TitlebarMenuItem::new("以管理员身份打开"),
+            TitlebarMenuItem::new("在终端中打开"),
+            TitlebarMenuItem::new("粘贴").separator_before(),
+            TitlebarMenuItem::new("全选"),
+            TitlebarMenuItem::new("属性").separator_before(),
+        ];
+        let popup = TitlebarMenu::new("dmenu-popup").items(items).on_item({
+            let h = g.handle.clone();
+            move |_index, _window, cx| {
+                let _ = h.update(cx, |g, cx| g.close_menu_popup(cx));
+            }
+        });
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .child(popup),
+        );
+    }
+
+    root.into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// RubberBand 页（T31）
+// ---------------------------------------------------------------------------
+
+/// collections 的 DRubberBand 示例图片（1140×786，显示 550×356）。
+///
+/// 与 collections `rubberbandexample.cpp` 一致：`setFixedSize(550, 356)` +
+/// `ScaledContents`。注意图片里的蓝色矩形框是文件管理器截图自带的，
+/// 不是 QRubberBand 控件（控件只在实际拖拽时出现）。
+fn drubberband_picture() -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    static IMAGE: OnceLock<Arc<gpui_kit::RenderImage>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            // 550×356 显示（T31），1140×786 源图预缩放（T35）
+            load_scaled_picture(
+                include_bytes!("../assets/drubberband.png"),
+                550.0,
+                356.0,
+                "collections DRubberBand 图片",
+            )
+        })
+        .clone()
+}
+
+/// QRubberBand 几何：`QRect(m_origin, event->pos()).normalized()`。
+///
+/// 返回 `(x, y, w, h)`：归一化后的左上角 + 像素跨度。Qt 的 QRect 宽高含
+/// 右下端点（跨度 + 1），绘制 1px 描边时正好是 `x..x+w` / `y..y+h` 两端。
+fn rubberband_rect(origin: (f64, f64), current: (f64, f64)) -> (f64, f64, f64, f64) {
+    (
+        origin.0.min(current.0),
+        origin.1.min(current.1),
+        (current.0 - origin.0).abs(),
+        (current.1 - origin.1).abs(),
+    )
+}
+
+/// 框选描边主色（T48 探针 `tools/probe/t48_rubberband.cpp` 受控背景实测）：
+/// QRubberBand 只有 1px 描边、无填充；主描边源色 = QPalette::Highlight
+///（浅色 = 本机 accent `#1F6EE7`，深色 = 调色板表 `#024CCA`）× α 71/255 ≈ 0.28
+///（浅色合成 (187,209,243)、深色 (26,48,82)，逐通道回归）；内侧 1px 再画同色
+/// α 26/255 ≈ 0.10 的余晖轮廓（见 `rubberband_glow`）。
+fn rubberband_stroke(dark: bool) -> gpui_kit::Hsla {
+    let rgb: u32 = if dark { 0x024CCA } else { 0x1F6EE7 };
+    gpui_kit::rgba((rgb << 8) | 0x47).into()
+}
+
+/// 余晖轮廓色：与主描边同源色，α 26/255 ≈ 0.10（浅色合成 (226,234,246)、
+/// 深色 (33,41,53)）。DStyle PE_Frame 在几何矩形内侧 1px 处再画一圈。
+fn rubberband_glow(dark: bool) -> gpui_kit::Hsla {
+    let rgb: u32 = if dark { 0x024CCA } else { 0x1F6EE7 };
+    gpui_kit::rgba((rgb << 8) | 0x1A).into()
+}
+
+/// 余晖矩形 = 主矩形内缩 1px。Qt 在 w=1（两竖边重合）时**不画**内线
+///（探针 `--thin` 实证：列 201 为纯背景），故跨度 < 2 时不返回。
+fn rubberband_inner(
+    (x, y, w, h): (f64, f64, f64, f64),
+) -> Option<(f64, f64, f64, f64)> {
+    (w >= 2.0 && h >= 2.0).then(|| (x + 1.0, y + 1.0, w - 2.0, h - 2.0))
+}
+
+/// RubberBand 页：DRubberBand.png 静态图 + 鼠标拖拽矩形框选（T31）。
+///
+/// 对照 Qt collections 的 RubberBand 页（golden/12-RubberBand.png）：
+/// - 示例区垂直布局 = stretch + 550×356 图（水平居中）+ 底部 30
+///   （rubberbandexample.cpp）；gallery 内容区仅 799 宽，放不下 Qt 的
+///   292 宽描述栏 + 550 图，故沿用 gallery 统一的「标题 + 说明」页头。
+/// - 交互：在示例区任意位置按下记录起点并显示，拖动
+///   `setGeometry(QRect(origin, pos).normalized())`，释放隐藏；
+///   事件坐标为窗口坐标，减去示例区原点换算为局部坐标（T30 同款坑）。
+fn build_rubberband_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{
+        div, img, point, px, IntoElement, MouseButton, ObjectFit, PathBuilder, Styled,
+    };
+
+    const IMG_W: f64 = 550.0;
+    const IMG_H: f64 = 356.0;
+
+    // 按下：记录起点（局部坐标），显示零尺寸框（QRubberBand::show）。
+    let on_down = {
+        let h = g.handle.clone();
+        move |event: &gpui_kit::MouseDownEvent,
+              _window: &mut gpui_kit::Window,
+              cx: &mut gpui_kit::App| {
+            let pos = (f64::from(event.position.x), f64::from(event.position.y));
+            let _ = h.update(cx, |g, cx| {
+                let local = (pos.0 - g.rb_area_origin.0, pos.1 - g.rb_area_origin.1);
+                g.rb_dragging = true;
+                g.rb_origin = local;
+                g.rb_current = local;
+                cx.notify();
+            });
+        }
+    };
+    // 拖动：仅左键按住期间更新终点（Qt 的 mouseMoveEvent 在按下后连续触发）。
+    let on_move = {
+        let h = g.handle.clone();
+        move |event: &gpui_kit::MouseMoveEvent,
+              _window: &mut gpui_kit::Window,
+              cx: &mut gpui_kit::App| {
+            if !event.dragging() {
+                return;
+            }
+            let pos = (f64::from(event.position.x), f64::from(event.position.y));
+            let _ = h.update(cx, |g, cx| {
+                if g.rb_dragging {
+                    g.rb_current = (pos.0 - g.rb_area_origin.0, pos.1 - g.rb_area_origin.1);
+                    cx.notify();
+                }
+            });
+        }
+    };
+    // 释放：隐藏（Qt mouseReleaseEvent → hide）。mouse_up 与 mouse_up_out
+    // 各注册一次（拖出示例区释放也要结束）；闭包捕获 WeakEntity，克隆安全。
+    let make_on_up = {
+        let h = g.handle.clone();
+        move || {
+            let h = h.clone();
+            move |_: &gpui_kit::MouseUpEvent,
+                  _window: &mut gpui_kit::Window,
+                  cx: &mut gpui_kit::App| {
+                let _ = h.update(cx, |g, cx| {
+                    if g.rb_dragging {
+                        g.rb_dragging = false;
+                        cx.notify();
+                    }
+                });
+            }
+        }
+    };
+    let on_up = make_on_up();
+    let on_up_out = make_on_up();
+
+    // 示例区：stretch + 图 + 底部 30；绝对定位的 canvas 记录原点并画框。
+    let drag = g.rb_dragging.then_some((g.rb_origin, g.rb_current));
+    let dark = g.dark;
+    let stroke = rubberband_stroke(dark);
+    let glow = rubberband_glow(dark);
+    let stage = div()
+        .id("rubberband-stage")
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .on_mouse_down(MouseButton::Left, on_down)
+        .on_mouse_move(on_move)
+        .on_mouse_up(MouseButton::Left, on_up)
+        .on_mouse_up_out(MouseButton::Left, on_up_out)
+        .child(div().flex_1().min_h_0())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .flex_shrink_0()
+                .child(
+                    img(drubberband_picture())
+                        .flex_shrink_0()
+                        .w(px(IMG_W as f32))
+                        .h(px(IMG_H as f32))
+                        .object_fit(ObjectFit::Fill),
+                ),
+        )
+        .child(div().h(px(30.)).flex_shrink_0())
+        .child(
+            gpui_kit::canvas(
+                {
+                    let h = g.handle.clone();
+                    move |bounds, _window, cx| {
+                        let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                        let _ = h.update(cx, |g, _| g.rb_area_origin = origin);
+                    }
+                },
+                move |bounds, _, window, _cx| {
+                    let Some(((ox, oy), (cx_pos, cy_pos))) = drag else {
+                        return;
+                    };
+                    let (rx, ry, rw, rh) = rubberband_rect((ox, oy), (cx_pos, cy_pos));
+                    let w = f64::from(bounds.size.width);
+                    let h = f64::from(bounds.size.height);
+                    let x0 = rx.max(0.0).min(w);
+                    let y0 = ry.max(0.0).min(h);
+                    let x1 = (rx + rw).max(0.0).min(w);
+                    let y1 = (ry + rh).max(0.0).min(h);
+                    let bx = f64::from(bounds.origin.x);
+                    let by = f64::from(bounds.origin.y);
+                    // +0.5：1px 描边中心落在像素中点上，得到清晰单行（T48 探针
+                    // 实证 Qt 主线在几何边线上、内侧 1px 另有一条余晖轮廓）。
+                    let at = |x: f64, y: f64| {
+                        point(px((bx + x + 0.5) as f32), px((by + y + 0.5) as f32))
+                    };
+                    let mut path = PathBuilder::stroke(px(1.));
+                    path.move_to(at(x0, y0));
+                    path.line_to(at(x1, y0));
+                    path.line_to(at(x1, y1));
+                    path.line_to(at(x0, y1));
+                    path.line_to(at(x0, y0));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, stroke);
+                    }
+                    // 内侧余晖轮廓（DStyle PE_Frame 实测；w/h < 2 时 Qt 不画内线）
+                    if let Some((ix, iy, iw, ih)) =
+                        rubberband_inner((rx, ry, rw, rh))
+                    {
+                        let jx0 = ix.max(0.0).min(w);
+                        let jy0 = iy.max(0.0).min(h);
+                        let jx1 = (ix + iw).max(0.0).min(w);
+                        let jy1 = (iy + ih).max(0.0).min(h);
+                        let mut inner = PathBuilder::stroke(px(1.));
+                        inner.move_to(at(jx0, jy0));
+                        inner.line_to(at(jx1, jy0));
+                        inner.line_to(at(jx1, jy1));
+                        inner.line_to(at(jx0, jy1));
+                        inner.line_to(at(jx0, jy0));
+                        if let Ok(path) = inner.build() {
+                            window.paint_path(path, glow);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w_full()
+            .h_full(),
+        );
+
+    div()
+        .id("rubberband-page")
+        .h(px(725.))
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .p(px(16.))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child("DRubberBand"),
+        )
+        .child(
+            div()
+                .mt(px(4.))
+                .max_w(px(760.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.text_tips().to_hsla())
+                .child("所有用户可以用鼠标拖拽矩形区域进行\n框选的地方,比如文件管理器,桌面."),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .max_w(px(760.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(p.text_tips().to_hsla())
+                .child(
+                    "交互：在示例区按下并拖动框选，释放后隐藏；QRubberBand 为 1px \
+                     Highlight 描边（28%）+ 内侧 1px 余晖（10%），无填充。",
+                ),
+        )
+        .child(stage)
+        .into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// Widget 页（T56）：DCalendarWidget（QCalendarWidget typedef）
+// ---------------------------------------------------------------------------
+//
+// 真值：`tools/probe/t56_widget.cpp`（dtk6widget + chameleon；亮/暗两轮）+
+// golden `13-Widget.png` 逐像素。探针把日历固定成 golden 的 **392×337** 后
+// 与 golden **0 像素差**——所以本页按探针规格复刻。
+//
+// chameleon 的日历特化（Qt5 源码 + Qt6 运行时探针实测）：
+// - Polish 把 view 的 delegate 换成 QStyledItemDelegate；周末前景 =
+//   `palette().highlight()`（运行时 accent，**不是** Qt 源码里的 Qt::red）；
+// - 导航条 margins = PM_TopLevelWindowRadius/2 = 9；prev/next 最小 36×36
+//   （被拉高到 40）、autoRaise；hover 底 = Button 亮度 ∓10，press 底 =
+//   adjustColor(Button,−20L,+20S) 混 highlight α0.1、字形改画 Highlight；
+// - 月/年按钮是 TextOnly+PopupDelay：文字 advance 盒 + 4 + 18 指示器，整组
+//   在导航条里居中；字体 DFontSizeManager T5 = 18px Normal（**不是 Bold**）；
+// - 无 vertical header（7 列 ×56）；view 背景与整个日历都是 Base（亮白/暗
+//   #282828），周标题行没有额外底色；
+// - 周标题下分隔线 = 首末列内缩 9 的 2px 笔，颜色 = FrameBorder 再
+//   alpha×0.05（light #F3F3F3 / dark #323232）；
+// - 选中格 = 椭圆：cell 矩形取宽=高、moveCenter 后 adjusted(1,1,-1,-1)
+//   → 直径 = 行高−2、左上 = cell+(9,1)（抗锯齿）；
+// - 年按钮点击 = 原位 QSpinBox（**不是弹层**）：108×40，行编辑 81 + 27
+//   按钮列，2px 焦点环 adjustColor(Highlight,−10L)；选中块 x13..、y8..31；
+// - 月按钮 InstantPopup：QMenu 162×400，锚点 = 按钮 bottomLeft + (0,1)。
+
+/// 控件宽 392 = 7 列 ×56（T32 的 391/55.86 是文字中心测量误差）。
+const CAL_W: f64 = 392.0;
+const CAL_COL_W: f64 = 56.0;
+/// 导航 58；周标题 40；5 个 40 高日期行 + 末行 39
+/// （Qt Stretch 把 279 分给 7 行时余数落在最后一行）。
+const CAL_NAV_H: f64 = 58.0;
+const CAL_HEADER_H: f64 = 40.0;
+const CAL_ROW_H: f64 = 40.0;
+const CAL_LAST_ROW_H: f64 = 39.0;
+const CAL_H: f64 = CAL_NAV_H + CAL_HEADER_H + CAL_ROW_H * 5.0 + CAL_LAST_ROW_H;
+/// 导航条：margins 9；prev/next 36×40；月/年按钮 18px Normal（T5）。
+const CAL_NAV_MARGIN: f64 = 9.0;
+const CAL_NAV_BTN_W: f64 = 36.0;
+const CAL_NAV_BTN_H: f64 = 40.0;
+const CAL_NAV_TEXT_PX: f64 = 18.0;
+const CAL_NAV_TEXT_LINE: f64 = 26.0;
+/// QToolButton（TextOnly + 菜单指示器）宽 = advance + 18 + 4。
+const CAL_NAV_DECO_W: f64 = 22.0;
+/// PE_IndicatorArrowDown 盒 18×18；墨迹 10×7。
+const CAL_INDICATOR_BOX: f64 = 18.0;
+const CAL_INDICATOR_GAP: f64 = 4.0;
+/// 年编辑框（原位 QSpinBox）：宽 = advance("9999")×3 = 108；行编辑 81 + 27 按钮列。
+const CAL_YEAR_EDIT_W: f64 = 108.0;
+const CAL_YEAR_FIELD_W: f64 = 81.0;
+const CAL_YEAR_EDIT_PX: f64 = 16.0;
+const CAL_YEAR_EDIT_LINE: f64 = 24.0;
+/// Qt QFontMetrics（Source Han Sans SC）：CJK 18px = 18/字；数字 18px = 10/位、
+/// 16px = 9/位（T56 探针 advance 实测）。
+const CAL_NAV_CJK_ADV: f64 = 18.0;
+const CAL_NAV_DIGIT_ADV: f64 = 10.0;
+const CAL_EDIT_DIGIT_ADV: f64 = 9.0;
+/// Qt 默认日期范围 1752-09-14..9999-12-31 的年份界（QSpinBox 的 min/max 同值）。
+const CAL_YEAR_MIN: i32 = 1752;
+const CAL_YEAR_MAX: i32 = 9999;
+
+/// QLocale 中文月名（周一开头的周标题同理）。
+const CAL_MONTH_NAMES: [&str; 12] = [
+    "一月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "十一月",
+    "十二月",
+];
+const CAL_WEEKDAY_NAMES: [&str; 7] = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+
+/// 日历日期（只用于本页；不依赖 QDate）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct CalDate {
+    year: i32,
+    month: u32,
+    day: u32,
+}
+
+/// 日历上的弹出层（Qt：月按钮弹 QMenu；年按钮点击 = 原位 QSpinBox，不是弹层）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalPopup {
+    None,
+    Months,
+}
+
+fn cal_is_leap(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn cal_days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if cal_is_leap(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// 周一 = 0 … 周日 = 6（QCalendarWidget 默认 firstDayOfWeek = 周一）。
+///
+/// Sakamoto 算法先得 0=周日，再平移到 0=周一；golden（2026-11）里 11/1 落在
+/// 第 7 列（周日），与 `QDate::dayOfWeek()=7 → (7+5)%7=6` 一致。
+fn cal_weekday_index(date: CalDate) -> u32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let mut y = date.year;
+    if date.month < 3 {
+        y -= 1;
+    }
+    let w = (y + y / 4 - y / 100 + y / 400 + T[(date.month - 1) as usize] + date.day as i32) % 7;
+    ((w + 6) % 7) as u32
+}
+
+/// QDate::addDays 的等价实现（逐日进退，跨月/跨年）。
+fn cal_add_days(mut date: CalDate, delta: i64) -> CalDate {
+    let mut delta = delta;
+    while delta > 0 {
+        let dim = cal_days_in_month(date.year, date.month);
+        if date.day == dim {
+            date.day = 1;
+            if date.month == 12 {
+                date.month = 1;
+                date.year += 1;
+            } else {
+                date.month += 1;
+            }
+        } else {
+            date.day += 1;
+        }
+        delta -= 1;
+    }
+    while delta < 0 {
+        if date.day == 1 {
+            if date.month == 1 {
+                date.month = 12;
+                date.year -= 1;
+            } else {
+                date.month -= 1;
+            }
+            date.day = cal_days_in_month(date.year, date.month);
+        } else {
+            date.day -= 1;
+        }
+        delta += 1;
+    }
+    date
+}
+
+/// 6×7 的日期网格（周一开头，含前后月补位）。对应 `QCalendarModel::dateForCell`
+/// 的可见结果：首行从所示月 1 日所在周的周一开始。
+fn calendar_month_grid(year: i32, month: u32) -> [[CalDate; 7]; 6] {
+    let first = CalDate { year, month, day: 1 };
+    let start = cal_add_days(first, -(cal_weekday_index(first) as i64));
+    let mut grid = [[first; 7]; 6];
+    for (r, row) in grid.iter_mut().enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            *cell = cal_add_days(start, (r * 7 + c) as i64);
+        }
+    }
+    grid
+}
+
+/// 年份/月份加减（进位、借位）。
+fn cal_add_months(year: i32, month: u32, delta: i32) -> (i32, u32) {
+    let idx = year * 12 + (month as i32 - 1) + delta;
+    (idx.div_euclid(12), (idx.rem_euclid(12) + 1) as u32)
+}
+
+/// QDate::addMonths 的日裁切：31 日落到 30 天/2 月时收到月末。
+fn cal_clamp_day(year: i32, month: u32, day: u32) -> u32 {
+    day.clamp(1, cal_days_in_month(year, month))
+}
+
+/// 日期格配色分类。优先级照 `QCalendarModel::formatForCell`：非本月日期
+/// 最后 `setForeground(Disabled Text)` 覆盖周末色（golden 第 6 行 Dec 5/6
+/// 是灰色而非蓝色）；选中格最高优先。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CalDayKind {
+    Selected,
+    Current,
+    OtherMonth,
+    Weekend,
+}
+
+fn cal_day_kind(date: CalDate, shown: (i32, u32), selected: CalDate) -> CalDayKind {
+    if date == selected {
+        CalDayKind::Selected
+    } else if (date.year, date.month) != shown {
+        CalDayKind::OtherMonth
+    } else if cal_weekday_index(date) >= 5 {
+        CalDayKind::Weekend
+    } else {
+        CalDayKind::Current
+    }
+}
+
+/// 月/年按钮组在导航条里的几何（Qt：两按钮相邻、无间距、整组居中）。
+/// 返回（组左缘, 月按钮宽, 年按钮宽）。
+fn cal_nav_group(year: i32, month: u32) -> (f64, f64, f64) {
+    let label = CAL_MONTH_NAMES[(month - 1) as usize];
+    let month_adv = CAL_NAV_CJK_ADV * label.chars().count() as f64;
+    let year_adv = CAL_NAV_DIGIT_ADV * year.to_string().chars().count() as f64;
+    let month_w = month_adv + CAL_NAV_DECO_W;
+    let year_w = year_adv + CAL_NAV_DECO_W;
+    ((CAL_W - month_w - year_w) / 2.0, month_w, year_w)
+}
+
+/// DStyle::generatedBrush 的 hover 底色：Button 亮度 ∓10
+/// （light #E5E5E5→#CECECE、dark #444444→#565656，与 t56 探针 [calc] 逐位一致）。
+fn cal_nav_hover_color(p: &theme::Palette) -> gpui_kit::Hsla {
+    let delta = if p.color_type == ColorType::Dark { 10 } else { -10 };
+    theme::adjust_color(p.button(), 0, 0, delta, 0, 0, 0, 0).to_hsla()
+}
+
+/// press 底色：`adjustColor(Button, 0,0,−20, 0,0,+20,0)` 再 `blendColor(…, highlight α0.1)`。
+/// **注意**：DTK 的 adjustColor 在无彩色上 +20S 会带出轻微蓝调（Qt 实测
+/// (178,178,192)），theme::color 的同函数在 H=−1 分支不产生该蓝调 →
+/// 这里用探针实测的合成值（light #A3ABC3 / dark #30385F）。
+fn cal_nav_press_color(p: &theme::Palette) -> gpui_kit::Hsla {
+    if p.color_type == ColorType::Dark {
+        gpui_kit::rgba(0x30385FFF).into()
+    } else {
+        gpui_kit::rgba(0xA3ABC3FF).into()
+    }
+}
+
+/// 日历文字配色（T56 探针 model ForegroundRole 实测）：
+/// 本月 = QPalette::Text（注意 alpha 178，绘制时叠底）；非本月 = **Disabled
+/// Text**（不是 PlaceholderText）；周末/选中圆 = Highlight（运行时 accent）；
+/// 选中文字 = HighlightedText。
+fn cal_kind_color(kind: CalDayKind, p: &theme::Palette) -> gpui_kit::Hsla {
+    match kind {
+        CalDayKind::Selected => p.highlighted_text().to_hsla(),
+        CalDayKind::Weekend => p.highlight().to_hsla(),
+        CalDayKind::Current => p.text().to_hsla(),
+        CalDayKind::OtherMonth => {
+            p.q(theme::ColorGroup::Disabled, theme::Role::Text).to_hsla()
+        }
+    }
+}
+
+/// collections 的 DCalendarWidget 示例图片（1140×852，显示 550×406，
+/// `setScaledContents(true)` 拉伸）。
+fn dcalendarwidget_picture() -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    static IMAGE: OnceLock<Arc<gpui_kit::RenderImage>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            // 550×406 显示（T32），1140×852 源图预缩放（T35）
+            load_scaled_picture(
+                include_bytes!("../assets/dcalendarwidget.png"),
+                550.0,
+                406.0,
+                "collections DCalendarWidget 图片",
+            )
+        })
+        .clone()
+}
+
+impl Gallery {
+    /// Qt `_q_prevMonthClicked/_q_nextMonthClicked`：以当前日期为基准加减月，
+    /// 页面与选中日期同步（QDate::addMonths 会把 31 日裁到月末）。
+    fn cal_shift_month(&mut self, delta: i32) {
+        let (year, month) = cal_add_months(self.cal_year, self.cal_month, delta);
+        self.cal_year = year;
+        self.cal_month = month;
+        self.cal_selected = CalDate {
+            year,
+            month,
+            day: cal_clamp_day(year, month, self.cal_selected.day),
+        };
+        self.cal_popup = CalPopup::None;
+    }
+
+    /// Qt `_q_monthChanged`：换月并保持日（裁切）；与 `addMonths(差值)` 等价。
+    fn cal_set_month(&mut self, month: u32) {
+        self.cal_month = month.clamp(1, 12);
+        self.cal_selected = CalDate {
+            year: self.cal_year,
+            month: self.cal_month,
+            day: cal_clamp_day(self.cal_year, self.cal_month, self.cal_selected.day),
+        };
+        self.cal_popup = CalPopup::None;
+    }
+
+    /// Qt `_q_yearEditingFinished`：换年并保持月/日（2/29 → 2/28）。
+    fn cal_set_year(&mut self, year: i32) {
+        self.cal_year = year;
+        self.cal_selected = CalDate {
+            year,
+            month: self.cal_month,
+            day: cal_clamp_day(year, self.cal_month, self.cal_selected.day),
+        };
+        self.cal_popup = CalPopup::None;
+    }
+
+    /// 年编辑器的提交（Enter / 点击其它控件）：解析缓冲并落到 `cal_set_year`。
+    fn cal_commit_year(&mut self) {
+        if let Ok(year) = self.cal_year_buffer.trim().parse::<i32>() {
+            self.cal_set_year(year.clamp(CAL_YEAR_MIN, CAL_YEAR_MAX));
+        }
+        self.cal_year_editing = false;
+        self.cal_year_selected = false;
+    }
+
+    /// 年编辑器取消（Esc）。
+    fn cal_cancel_year(&mut self) {
+        self.cal_year_editing = false;
+        self.cal_year_selected = false;
+    }
+
+    /// QSpinBox 的上下按钮：以当前缓冲（或当前年）±1，保持编辑态。
+    fn cal_step_year(&mut self, delta: i32) {
+        let base = self
+            .cal_year_buffer
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(self.cal_year);
+        let next = (base + delta).clamp(CAL_YEAR_MIN, CAL_YEAR_MAX);
+        self.cal_year_buffer = next.to_string();
+        self.cal_year_selected = false;
+    }
+}
+
+/// 导航按钮 hover 回调（Qt QToolButton autoRaise：hover 整钮底色）。
+fn cal_nav_hover(
+    handle: gpui_kit::WeakEntity<Gallery>,
+    id: &'static str,
+) -> impl Fn(&bool, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    move |entered: &bool, _window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let entered = *entered;
+        let _ = handle.update(cx, |g, cx| {
+            if entered {
+                if g.cal_hover_btn != Some(id) {
+                    g.cal_hover_btn = Some(id);
+                    cx.notify();
+                }
+            } else if g.cal_hover_btn == Some(id) {
+                g.cal_hover_btn = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// 导航按钮按下态（press 底色 + 字形改画 Highlight）。
+fn cal_nav_press_down(
+    handle: gpui_kit::WeakEntity<Gallery>,
+    id: &'static str,
+) -> impl Fn(&gpui_kit::MouseDownEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    move |_: &gpui_kit::MouseDownEvent, _window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let _ = handle.update(cx, |g, cx| {
+            if g.cal_press_btn != Some(id) {
+                g.cal_press_btn = Some(id);
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn cal_nav_press_up(
+    handle: gpui_kit::WeakEntity<Gallery>,
+    id: &'static str,
+) -> impl Fn(&gpui_kit::MouseUpEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static {
+    move |_: &gpui_kit::MouseUpEvent, _window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        let _ = handle.update(cx, |g, cx| {
+            if g.cal_press_btn == Some(id) {
+                g.cal_press_btn = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// 月/年按钮尾部的小下拉箭头（PE_IndicatorArrowDown）：18×18 盒、墨迹 12×7
+/// （t56 探针 cal-light 逐列实测；年号按钮的图标盒比公式值右移 2px）。
+fn cal_down_chevron(color: gpui_kit::Hsla, dx: f64) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, point, px, IntoElement, PathBuilder, Styled};
+    div()
+        .w(px(CAL_INDICATOR_BOX as f32))
+        .h(px(CAL_INDICATOR_BOX as f32))
+        .flex_shrink_0()
+        .child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let ox = f64::from(bounds.origin.x) + dx;
+                    let oy = f64::from(bounds.origin.y);
+                    let mut path = PathBuilder::stroke(px(1.2));
+                    path.move_to(point(px((ox + 1.9) as f32), px((oy + 6.4) as f32)));
+                    path.line_to(point(px((ox + 6.5) as f32), px((oy + 11.1) as f32)));
+                    path.line_to(point(px((ox + 11.1) as f32), px((oy + 6.4) as f32)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                },
+            )
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w_full()
+            .h_full(),
+        )
+        .into_any_element()
+}
+
+/// 月/年按钮内部：文字（advance 盒）+ 4 + 指示器盒；两者垂直居中
+/// （chameleon 把 `fontWidth+18+4` 的子矩形整组居中，按钮宽恰好同宽）。
+///
+/// 文本左缘 +3px：Qt 的 Source Han Sans 18px 字形左侧留白比 gpui 的 Noto
+/// CJK 多 3px（探针 ink x131 vs 渲染 x128）；不补则整段月名/年号左移。
+/// `whitespace_nowrap` 防止 "2026" 在 40px 盒里折行（advance 40.4 > 40）。
+fn cal_nav_text(
+    label: &str,
+    adv: f64,
+    fg: gpui_kit::Hsla,
+    indicator_dx: f64,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, px, IntoElement, Styled};
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .h_full()
+        .child(
+            div()
+                .w(px(adv as f32))
+                .h(px(CAL_NAV_TEXT_LINE as f32))
+                .pl(px(3.))
+                .whitespace_nowrap()
+                .text_size(px(CAL_NAV_TEXT_PX as f32))
+                .line_height(px(CAL_NAV_TEXT_LINE as f32))
+                .text_color(fg)
+                .child(label.to_string()),
+        )
+        .child(div().w(px(CAL_INDICATOR_GAP as f32)).flex_shrink_0())
+        .child(cal_down_chevron(fg, indicator_dx))
+        .into_any_element()
+}
+
+/// 年编辑框上下按钮的点击层（QSpinBox 右列：上半 +1 / 下半 −1）。
+fn cal_year_step_hit(
+    handle: &gpui_kit::WeakEntity<Gallery>,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    delta: i32,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, px, IntoElement, Styled};
+    let hd = handle.clone();
+    div()
+        .id(if delta > 0 {
+            "cal-year-up"
+        } else {
+            "cal-year-down"
+        })
+        .absolute()
+        .left(px(x as f32))
+        .top(px(y as f32))
+        .w(px(w as f32))
+        .h(px(h as f32))
+        .cursor_pointer()
+        .on_click(move |_: &gpui_kit::ClickEvent,
+                        _: &mut gpui_kit::Window,
+                        cx: &mut gpui_kit::App| {
+            let _ = hd.update(cx, |g, cx| {
+                g.cal_step_year(delta);
+                cx.notify();
+            });
+        })
+        .into_any_element()
+}
+
+/// 月名（CJK）在 18px 下的 advance：全角字 = 18px/字。
+fn calc_nav_advance(label: &str) -> f64 {
+    CAL_NAV_CJK_ADV * label.chars().count() as f64
+}
+
+/// 年编辑框的 2px 焦点环色 = `adjustColor(Highlight, 0,0,−10)`：
+/// 探针实测 light #1662D4 / dark #0246B4。
+fn cal_year_ring_color(p: &theme::Palette) -> gpui_kit::Hsla {
+    theme::adjust_color(p.highlight(), 0, 0, -10, 0, 0, 0, 0).to_hsla()
+}
+
+/// DCalendarWidget 本体（`QCalendarWidget` 的 typedef，chameleon 特化 + golden
+/// 13-Widget.png 逐像素复刻）。
+fn calendar_widget(g: &Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, point, px, IntoElement, PathBuilder, Styled};
+
+    let ink = p.text().to_hsla();
+    let accent = p.highlight().to_hsla();
+    let selected_text = p.highlighted_text().to_hsla();
+    let hover_bg = cal_nav_hover_color(p);
+    let press_bg = cal_nav_press_color(p);
+    let (group_left, month_w, year_w) = cal_nav_group(g.cal_year, g.cal_month);
+    let month_label = CAL_MONTH_NAMES[(g.cal_month - 1) as usize];
+    let month_adv = calc_nav_advance(month_label);
+    let year_label = g.cal_year.to_string();
+    let year_adv = CAL_NAV_DIGIT_ADV * year_label.chars().count() as f64;
+
+    // 左右翻月按钮：36×40 热区（nav margin 9）。图标是 16×16 盒（按钮内
+    // (10,12)），墨迹 = 45° 折线，笔宽 1.5；按钮内坐标 x13..21 / y12..27。
+    let nav_btn = |id: &'static str, next: bool, delta: i32| -> gpui_kit::AnyElement {
+        let pressed = g.cal_press_btn == Some(id);
+        let hovered = g.cal_hover_btn == Some(id);
+        let bg = if pressed {
+            press_bg
+        } else if hovered {
+            hover_bg
+        } else {
+            gpui_kit::transparent_black()
+        };
+        let glyph = if pressed { accent } else { ink };
+        let h = g.handle.clone();
+        let mut btn = div()
+            .id(id)
+            .absolute()
+            .top(px(CAL_NAV_MARGIN as f32))
+            .w(px(CAL_NAV_BTN_W as f32))
+            .h(px(CAL_NAV_BTN_H as f32))
+            .cursor_pointer()
+            .on_hover(cal_nav_hover(g.handle.clone(), id))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_down(g.handle.clone(), id),
+            )
+            .on_mouse_up(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_up(g.handle.clone(), id),
+            )
+            .on_mouse_up_out(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_up(g.handle.clone(), id),
+            )
+            .on_click(
+                move |_: &gpui_kit::ClickEvent,
+                      _: &mut gpui_kit::Window,
+                      cx: &mut gpui_kit::App| {
+                    let _ = h.update(cx, |g, cx| {
+                        if g.cal_year_editing {
+                            g.cal_commit_year();
+                        }
+                        g.cal_shift_month(delta);
+                        cx.notify();
+                    });
+                },
+            )
+            .child(
+                // chameleon 的 hover/press 底色画在「按钮 rect 内缩 1px」的圆角矩形里
+                // （CE_ToolButtonLabel 的 label.rect = rect.adjusted(fw,fw,-fw,-fw)）。
+                div()
+                    .absolute()
+                    .left(px(1.))
+                    .top(px(1.))
+                    .w(px((CAL_NAV_BTN_W - 2.0) as f32))
+                    .h(px((CAL_NAV_BTN_H - 2.0) as f32))
+                    .rounded(px(8.))
+                    .bg(bg),
+            )
+            .child(
+                gpui_kit::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let ox = f64::from(bounds.origin.x);
+                        let oy = f64::from(bounds.origin.y);
+                        // 折线中心线：外侧竖边 x19.6 / 15.4，尖端 x14.4 / 20.6。
+                        let (outer, tip) = if next { (15.4, 20.6) } else { (19.6, 14.4) };
+                        let mut path = PathBuilder::stroke(px(1.5));
+                        path.move_to(point(px((ox + outer) as f32), px((oy + 13.3) as f32)));
+                        path.line_to(point(px((ox + tip) as f32), px((oy + 19.75) as f32)));
+                        path.line_to(point(px((ox + outer) as f32), px((oy + 26.2) as f32)));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, glyph);
+                        }
+                    },
+                )
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w_full()
+                .h_full(),
+            );
+        btn = if next {
+            btn.right(px(CAL_NAV_MARGIN as f32))
+        } else {
+            btn.left(px(CAL_NAV_MARGIN as f32))
+        };
+        btn.into_any_element()
+    };
+
+    let toggle_months = {
+        let h = g.handle.clone();
+        move |_: &gpui_kit::ClickEvent,
+              _: &mut gpui_kit::Window,
+              cx: &mut gpui_kit::App| {
+            let _ = h.update(cx, |g, cx| {
+                if g.cal_year_editing {
+                    g.cal_commit_year();
+                }
+                g.cal_popup = if g.cal_popup == CalPopup::Months {
+                    CalPopup::None
+                } else {
+                    CalPopup::Months
+                };
+                cx.notify();
+            });
+        }
+    };
+    let open_year_edit = {
+        let h = g.handle.clone();
+        let focus = g.cal_year_focus.clone();
+        move |_: &gpui_kit::ClickEvent,
+              window: &mut gpui_kit::Window,
+              cx: &mut gpui_kit::App| {
+            let _ = h.update(cx, |g, cx| {
+                g.cal_popup = CalPopup::None;
+                g.cal_year_editing = true;
+                g.cal_year_buffer = g.cal_year.to_string();
+                g.cal_year_selected = true;
+                focus.focus(window, cx);
+                cx.notify();
+            });
+        }
+    };
+
+    let month_pressed = g.cal_press_btn == Some("month");
+    let month_hovered = g.cal_hover_btn == Some("month");
+    let month_bg = if month_pressed {
+        press_bg
+    } else if month_hovered {
+        hover_bg
+    } else {
+        gpui_kit::transparent_black()
+    };
+    let month_fg = if month_pressed { accent } else { ink };
+    let month_btn = div()
+        .id("cal-month-btn")
+        .absolute()
+        .left(px(group_left as f32))
+        .top(px(CAL_NAV_MARGIN as f32))
+        .w(px(month_w as f32))
+        .h(px(CAL_NAV_BTN_H as f32))
+        .cursor_pointer()
+        .on_hover(cal_nav_hover(g.handle.clone(), "month"))
+        .on_mouse_down(
+            gpui_kit::MouseButton::Left,
+            cal_nav_press_down(g.handle.clone(), "month"),
+        )
+        .on_mouse_up(
+            gpui_kit::MouseButton::Left,
+            cal_nav_press_up(g.handle.clone(), "month"),
+        )
+        .on_mouse_up_out(
+            gpui_kit::MouseButton::Left,
+            cal_nav_press_up(g.handle.clone(), "month"),
+        )
+        .on_click(toggle_months)
+        .child(
+            div()
+                .absolute()
+                .left(px(1.))
+                .top(px(1.))
+                .w(px((month_w - 2.0) as f32))
+                .h(px((CAL_NAV_BTN_H - 2.0) as f32))
+                .rounded(px(8.))
+                .bg(month_bg),
+        )
+        .child(cal_nav_text(month_label, month_adv, month_fg, 0.0));
+
+    let year_pressed = g.cal_press_btn == Some("year");
+    let year_hovered = g.cal_hover_btn == Some("year");
+    let year_bg = if year_pressed {
+        press_bg
+    } else if year_hovered {
+        hover_bg
+    } else {
+        gpui_kit::transparent_black()
+    };
+    let year_fg = if year_pressed { accent } else { ink };
+
+    // 年按钮：点击后原位换成 QSpinBox（`_q_yearClicked`），编辑框比按钮宽 46。
+    let year_slot: gpui_kit::AnyElement = if g.cal_year_editing {
+        let buffer = g.cal_year_buffer.clone();
+        let selection_w = CAL_EDIT_DIGIT_ADV * buffer.len() as f64;
+        let text_fg = if g.cal_year_selected { selected_text } else { ink };
+        let mut editor = div()
+            .id("cal-year-edit")
+            .absolute()
+            .left(px((group_left + month_w) as f32))
+            .top(px(CAL_NAV_MARGIN as f32))
+            .w(px(CAL_YEAR_EDIT_W as f32))
+            .h(px(CAL_NAV_BTN_H as f32))
+            .rounded_tl(px(8.))
+            .rounded_bl(px(8.))
+            // QSpinBox 右列无描边，右角被圆角裁掉 3..4px（探针 F8F8F8 角）。
+            .rounded_tr(px(5.))
+            .rounded_br(px(5.))
+            .bg(p.button().to_hsla())
+            .track_focus(&g.cal_year_focus)
+            .on_key_down({
+                let h = g.handle.clone();
+                move |ev: &gpui_kit::KeyDownEvent,
+                      _window: &mut gpui_kit::Window,
+                      cx: &mut gpui_kit::App| {
+                    let key = ev.keystroke.key.as_str().to_string();
+                    let ch = ev.keystroke.key_char.clone().unwrap_or_default();
+                    let _ = h.update(cx, |g, cx| {
+                        match key.as_str() {
+                            "escape" => g.cal_cancel_year(),
+                            "enter" => g.cal_commit_year(),
+                            "backspace" => {
+                                if g.cal_year_selected {
+                                    g.cal_year_buffer.clear();
+                                    g.cal_year_selected = false;
+                                } else {
+                                    g.cal_year_buffer.pop();
+                                }
+                            }
+                            _ => {
+                                if !ch.is_empty() && ch.chars().all(|c| c.is_ascii_digit()) {
+                                    if g.cal_year_selected {
+                                        g.cal_year_buffer.clear();
+                                        g.cal_year_selected = false;
+                                    }
+                                    if g.cal_year_buffer.len() < 4 {
+                                        g.cal_year_buffer.push_str(&ch);
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            // 左侧行编辑区：2px 焦点环（adjustColor(Highlight, −10L)），只圆左侧。
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .w(px(CAL_YEAR_FIELD_W as f32))
+                    .h_full()
+                    .rounded_tl(px(8.))
+                    .rounded_bl(px(8.))
+                    .border(px(2.))
+                    .border_color(cal_year_ring_color(p)),
+            )
+            // 行编辑/按钮列之间的 1px 分隔线（y=20、x81..107，探针 #DADADA）。
+            .child(
+                div()
+                    .absolute()
+                    .left(px(CAL_YEAR_FIELD_W as f32))
+                    .top(px(20.))
+                    .w(px(27.))
+                    .h(px(1.))
+                    .bg(p.frame_border().to_hsla()),
+            )
+            // 按钮列的两个 45° 折线（笔宽 1.5；盒内 y6..11 / y27..32）。
+            .child(
+                gpui_kit::canvas(
+                    |_, _, _| (),
+                    {
+                        let fg = ink;
+                        move |bounds, _, window, _| {
+                            let ox = f64::from(bounds.origin.x);
+                            let oy = f64::from(bounds.origin.y);
+                            for up in [true, false] {
+                                let (y0, y1) = if up { (11.3, 6.5) } else { (26.7, 31.5) };
+                                let mut path = PathBuilder::stroke(px(1.5));
+                                path.move_to(point(
+                                    px((ox + 8.2) as f32),
+                                    px((oy + y0) as f32),
+                                ));
+                                path.line_to(point(
+                                    px((ox + 13.0) as f32),
+                                    px((oy + y1) as f32),
+                                ));
+                                path.line_to(point(
+                                    px((ox + 17.8) as f32),
+                                    px((oy + y0) as f32),
+                                ));
+                                if let Ok(path) = path.build() {
+                                    window.paint_path(path, fg);
+                                }
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .left(px(CAL_YEAR_FIELD_W as f32))
+                .top(px(0.))
+                .w(px(27.))
+                .h_full(),
+            )
+            // QSpinBox 右列点击区：上半 +1 / 下半 −1（y=20 是分隔线）。
+            .child(cal_year_step_hit(&g.handle, 81., 0., 27., 20., 1))
+            .child(cal_year_step_hit(&g.handle, 81., 21., 27., 19., -1));
+        // 选中块（QLineEdit selection）：文本原点 (13,8)、每数字 9px、高 24。
+        if g.cal_year_selected {
+            editor = editor.child(
+                div()
+                    .absolute()
+                    .left(px(13.))
+                    .top(px(8.))
+                    .w(px((selection_w.max(1.0)) as f32))
+                    .h(px(CAL_YEAR_EDIT_LINE as f32))
+                    .bg(accent),
+            );
+        }
+        editor = editor.child(
+            div()
+                .absolute()
+                .left(px(13.))
+                .top(px(8.))
+                .w(px(68.))
+                .h(px(CAL_YEAR_EDIT_LINE as f32))
+                .text_size(px(CAL_YEAR_EDIT_PX as f32))
+                .line_height(px(CAL_YEAR_EDIT_LINE as f32))
+                .text_color(text_fg)
+                .child(buffer),
+        );
+        // 光标（未全选时）：1px 竖线在文本右缘。
+        if !g.cal_year_selected {
+            editor = editor.child(
+                div()
+                    .absolute()
+                    .left(px((13.0 + selection_w) as f32))
+                    .top(px(8.))
+                    .w(px(1.))
+                    .h(px(CAL_YEAR_EDIT_LINE as f32))
+                    .bg(ink),
+            );
+        }
+        editor.into_any_element()
+    } else {
+        div()
+            .id("cal-year-btn")
+            .absolute()
+            .left(px((group_left + month_w) as f32))
+            .top(px(CAL_NAV_MARGIN as f32))
+            .w(px(year_w as f32))
+            .h(px(CAL_NAV_BTN_H as f32))
+            .cursor_pointer()
+            .on_hover(cal_nav_hover(g.handle.clone(), "year"))
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_down(g.handle.clone(), "year"),
+            )
+            .on_mouse_up(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_up(g.handle.clone(), "year"),
+            )
+            .on_mouse_up_out(
+                gpui_kit::MouseButton::Left,
+                cal_nav_press_up(g.handle.clone(), "year"),
+            )
+            .on_click(open_year_edit)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(1.))
+                    .top(px(1.))
+                    .w(px((year_w - 2.0) as f32))
+                    .h(px((CAL_NAV_BTN_H - 2.0) as f32))
+                    .rounded(px(8.))
+                    .bg(year_bg),
+            )
+            .child(cal_nav_text(&year_label, year_adv, year_fg, 2.0))
+            .into_any_element()
+    };
+
+    // 周标题行：周一…周五 Text、周六/周日 accent；底部 2px 分隔线（左右内缩 9）。
+    let sep_color = if p.color_type == ColorType::Dark {
+        gpui_kit::rgba(0xFFFFFF0Cu32)
+    } else {
+        gpui_kit::rgba(0x0000000Cu32)
+    };
+
+    // 日期格：6×7，56×40（末行 39）；选中/今日 = 行高−2 的实心圆（cell+(9,1)）。
+    let grid = calendar_month_grid(g.cal_year, g.cal_month);
+    let selected = g.cal_selected;
+    let rows = grid.iter().enumerate().map(|(ri, row)| {
+        let row_h = if ri == 5 { CAL_LAST_ROW_H } else { CAL_ROW_H };
+        let cells: Vec<gpui_kit::AnyElement> = (*row)
+            .iter()
+            .map(|date| {
+                let date = *date;
+                let kind = cal_day_kind(date, (g.cal_year, g.cal_month), selected);
+                let fg = cal_kind_color(kind, p);
+                let is_selected = kind == CalDayKind::Selected;
+                let h = g.handle.clone();
+                let cell = div()
+                    .id(SharedString::from(format!(
+                        "cal-day-{}-{}-{}",
+                        date.year, date.month, date.day
+                    )))
+                    .w(px(CAL_COL_W as f32))
+                    .h_full()
+                    .relative()
+                    .cursor_pointer()
+                    .on_click(move |_: &gpui_kit::ClickEvent,
+                                    _: &mut gpui_kit::Window,
+                                    cx: &mut gpui_kit::App| {
+                        let _ = h.update(cx, |g, cx| {
+                            if g.cal_year_editing {
+                                g.cal_commit_year();
+                            }
+                            g.cal_selected = date;
+                            g.cal_popup = CalPopup::None;
+                            cx.notify();
+                        });
+                    });
+                let cell = if is_selected {
+                    let d = row_h - 2.0;
+                    cell.child(
+                        div()
+                            .absolute()
+                            .left(px(9.))
+                            .top(px(1.))
+                            .w(px(d as f32))
+                            .h(px(d as f32))
+                            .rounded_full()
+                            .bg(accent),
+                    )
+                } else {
+                    cell
+                };
+                cell.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px((((row_h - 24.) / 2.).floor()) as f32))
+                        .w(px(CAL_COL_W as f32))
+                        .h(px(24.))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(16.))
+                        .line_height(px(24.))
+                        .text_color(fg)
+                        .child(date.day.to_string()),
+                )
+                .into_any_element()
+            })
+            .collect();
+        div()
+            .h(px(row_h as f32))
+            .w_full()
+            .flex()
+            .flex_row()
+            .children(cells)
+            .into_any_element()
+    });
+
+    // 日历左上角窗口坐标（月弹层做锚点；滚动时 prepaint 自动更新）。
+    div()
+        .id("calendar")
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .w(px(CAL_W as f32))
+        .h(px(CAL_H as f32))
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(CAL_NAV_H as f32))
+                .child(nav_btn("cal-prev", false, -1))
+                .child(nav_btn("cal-next", true, 1))
+                .child(month_btn)
+                .child(year_slot),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(CAL_HEADER_H as f32))
+                .flex()
+                .flex_row()
+                .children((0..7).map(|col| {
+                    let fg = if col >= 5 { accent } else { ink };
+                    div()
+                        .w(px(CAL_COL_W as f32))
+                        .h_full()
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(0.))
+                                .top(px(8.))
+                                .w(px(CAL_COL_W as f32))
+                                .h(px(24.))
+                                .flex()
+                                .justify_center()
+                                .text_size(px(16.))
+                                .line_height(px(24.))
+                                .text_color(fg)
+                                .child(CAL_WEEKDAY_NAMES[col]),
+                        )
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(9.))
+                        .top(px((CAL_HEADER_H - 2.0) as f32))
+                        .w(px(373.))
+                        .h(px(2.))
+                        .bg(sep_color),
+                ),
+        )
+        .child(div().flex().flex_col().children(rows))
+        .child({
+            let h = g.handle.clone();
+            gpui_kit::canvas(
+                move |bounds, _window, cx| {
+                    let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                    let _ = h.update(cx, |g, _| g.cal_origin = origin);
+                },
+                |_, _, _, _| (),
+            )
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w_full()
+            .h_full()
+        })
+        .into_any_element()
+}
+
+/// Widget 页：DCalendarWidget + `DCalendarWidget.png` 550×406（T56）。
+///
+/// 对照 Qt collections 的 Widget 页（golden/13-Widget.png）：
+/// - 该页 Qt 侧有 3 个示例（DCalendarWidget 816 高 / DTableWidget 352 /
+///   DMPRISControl 200），golden 首屏只露出第 1 个；范围只做
+///   DCalendarWidget + 静态图，另两个记为已知简化。
+/// - 布局：日历（水平居中）+ 50 + 550×406 图（`setFixedSize` +
+///   `ScaledContents`），与 widgetexample.cpp 一致；gallery 内容区放不下
+///   Qt 的 292 宽描述栏，沿用统一的「标题 + 说明」页头。
+/// - 初始日期固定 2026-11-29（与 golden 同日），不读系统时钟。
+fn build_widget_page(g: &Gallery, p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, img, px, IntoElement, MouseButton, ObjectFit, Styled};
+
+    const IMG_W: f64 = 550.0;
+    const IMG_H: f64 = 406.0;
+
+    let panel = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.frame_border().to_hsla())
+        .bg(p.base().to_hsla())
+        .p(px(10.))
+        .child(calendar_widget(g, p))
+        .child(div().h(px(50.)).flex_shrink_0())
+        .child(
+            img(dcalendarwidget_picture())
+                .flex_shrink_0()
+                .w(px(IMG_W as f32))
+                .h(px(IMG_H as f32))
+                .object_fit(ObjectFit::Fill),
+        );
+
+    let content = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .p(px(16.))
+        .child(
+            div()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child("DCalendarWidget"),
+        )
+        .child(
+            div()
+                .mt(px(4.))
+                .max_w(px(760.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.text_tips().to_hsla())
+                .child("所涉及到日期操作的地方。"),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .max_w(px(760.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(p.text_tips().to_hsla())
+                .child(
+                    "交互：◀/▶ 换月（选中日期同步、31 日裁到月末）；点月名弹出月份菜单；\
+                     点年号原位换成年份输入框（选中全部，↑/↓ 或输入数字，Enter 确认、Esc 取消）；\
+                     点日期选中（今日 2026-11-29 为实心圆点）。QCalendarWidget 默认周一开头、\
+                     周末 accent 蓝、非本月 Disabled Text。",
+                ),
+        )
+        .child(
+            div()
+                .mt(px(10.))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(panel),
+        );
+
+    // 内容区根：滚动内容 + 根几何（弹层坐标换算）+ 月弹层的点击外部关闭层。
+    let mut root = div().flex_1().min_w(px(0.)).h_full().relative();
+    root = root.child(
+        gpui_kit::canvas(
+            {
+                let h = g.handle.clone();
+                move |bounds, _window, cx| {
+                    let origin = (f64::from(bounds.origin.x), f64::from(bounds.origin.y));
+                    let size = (f64::from(bounds.size.width), f64::from(bounds.size.height));
+                    let _ = h.update(cx, |g, _| {
+                        g.cal_root_origin = origin;
+                        g.cal_root_size = size;
+                    });
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .left(px(0.))
+        .top(px(0.))
+        .w_full()
+        .h_full(),
+    );
+    root = root.child(
+        div()
+            .id("widget-page")
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w_full()
+            .h_full()
+            .overflow_y_scroll()
+            .child(content),
+    );
+
+    if g.cal_popup == CalPopup::Months {
+        // Qt 弹出菜单持有鼠标抓取：点击任何非菜单区域只关闭菜单、不触发下层面板。
+        root = root.child(
+            div()
+                .id("cal-menu-dismiss")
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .w_full()
+                .h_full()
+                .on_mouse_down(MouseButton::Left, {
+                    let h = g.handle.clone();
+                    move |_: &gpui_kit::MouseDownEvent,
+                          _: &mut gpui_kit::Window,
+                          cx: &mut gpui_kit::App| {
+                        let _ = h.update(cx, |g, cx| {
+                            if g.cal_year_editing {
+                                g.cal_commit_year();
+                            }
+                            g.cal_popup = CalPopup::None;
+                            cx.notify();
+                        });
+                    }
+                }),
+        );
+    }
+
+    if g.cal_popup == CalPopup::Months {
+        // QToolButton InstantPopup 的锚点 = 按钮 bottomLeft + (0,1)
+        // （Qt6 qtoolbutton.cpp positionMenu → 菜单顶 = 月按钮底边，rel 日历 y=49）。
+        let (group_left, _, _) = cal_nav_group(g.cal_year, g.cal_month);
+        let popup_w = 162.0;
+        let popup_h = 400.0;
+        let (root_w, root_h) = g.cal_root_size;
+        let mut x = g.cal_origin.0 - g.cal_root_origin.0 + group_left;
+        let mut y = g.cal_origin.1 - g.cal_root_origin.1 + CAL_NAV_MARGIN + CAL_NAV_BTN_H;
+        if root_w > 0.0 {
+            x = x.min((root_w - popup_w - 8.0).max(8.0));
+        }
+        if root_h > 0.0 {
+            y = y.min((root_h - popup_h - 8.0).max(8.0));
+        }
+        x = x.max(8.0);
+        y = y.max(8.0);
+
+        let popup: gpui_kit::AnyElement = TitlebarMenu::new("cal-month-popup")
+            .items(CAL_MONTH_NAMES.iter().map(|name| TitlebarMenuItem::new(*name)))
+            .on_item({
+                let h = g.handle.clone();
+                move |index: usize, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                    let _ = h.update(cx, |g, cx| {
+                        g.cal_set_month(index as u32 + 1);
+                        cx.notify();
+                    });
+                }
+            })
+            .into_any_element();
+        root = root.child(
+            div()
+                .absolute()
+                .left(px(x as f32))
+                .top(px(y as f32))
+                .child(popup),
+        );
+    }
+
+    root.into_any_element()
+}
+
+// ---------------------------------------------------------------------------
+// LCDNumber 页（T33）：QLCDNumber
+// ---------------------------------------------------------------------------
+
+/// collections 的 DLCDNumber 示例图片（1136×888 @2x，显示 568×444；
+/// `setScaledContents` → `ObjectFit::Fill`）。内容是「日期和时间」设置页。
+fn dlcdnumber_picture() -> Arc<gpui_kit::RenderImage> {
+    use std::sync::OnceLock;
+    static IMAGE: OnceLock<Arc<gpui_kit::RenderImage>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            // 568×444 显示（T33），1136×888 @2x 源图预缩放（T35，精确 2:1）
+            load_scaled_picture(
+                include_bytes!("../assets/dlcdnumber.png"),
+                568.0,
+                444.0,
+                "collections DLCDNumber 图片",
+            )
+        })
+        .clone()
+}
+
+/// QLCDNumber 的绘制几何（`QLCDNumberPrivate::drawString`，整数除法照抄 Qt；
+/// 82×64 / 2 位 → segLen 26、段厚 5、步进 31、偏移 (12,6)）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LcdMetrics {
+    /// 单段跨度（段表里 `LINETO(segLen - 1, …)` 的基准）。
+    seg_len: i32,
+    /// 段厚 = segLen/5。
+    width: i32,
+    /// 数字步进 = segLen*(5+digitSpace)/5。
+    advance: i32,
+    x_offset: i32,
+    y_offset: i32,
+}
+
+fn lcd_metrics(w: i32, h: i32, ndigits: usize, small_point: bool) -> LcdMetrics {
+    let digit_space = if small_point { 2 } else { 1 };
+    let nd = ndigits as i32;
+    let x_seg_len = w * 5 / (nd * (5 + digit_space) + digit_space);
+    let y_seg_len = h * 5 / 12;
+    let seg_len = x_seg_len.min(y_seg_len);
+    let advance = seg_len * (5 + digit_space) / 5;
+    LcdMetrics {
+        seg_len,
+        width: seg_len / 5,
+        advance,
+        x_offset: (w - nd * advance + seg_len / 5) / 2,
+        y_offset: (h - seg_len * 2) / 2,
+    }
+}
+
+/// `getSegments`（qlcdnumber.cpp）：段 0=上横、1=左上竖、2=右上竖、3=中横、
+/// 4=左下竖、5=右下竖、6=下横。未列出的字符（含空格）没有段。
+fn lcd_segments(ch: char) -> [bool; 7] {
+    let segs: &[usize] = match ch {
+        '0' | 'O' => &[0, 1, 2, 4, 5, 6],
+        '1' => &[2, 5],
+        '2' => &[0, 2, 3, 4, 6],
+        '3' => &[0, 2, 3, 5, 6],
+        '4' => &[1, 2, 3, 5],
+        '5' | 'S' | 's' => &[0, 1, 3, 5, 6],
+        '6' => &[0, 1, 3, 4, 5, 6],
+        '7' => &[0, 2, 5],
+        '8' => &[0, 1, 2, 3, 4, 5, 6],
+        '9' | 'g' => &[0, 1, 2, 3, 5, 6],
+        '-' => &[3],
+        'A' | 'a' => &[0, 1, 2, 3, 4, 5],
+        'B' | 'b' => &[1, 3, 4, 5, 6],
+        'C' | 'c' => &[0, 1, 4, 6],
+        'D' | 'd' => &[2, 3, 4, 5, 6],
+        'E' | 'e' => &[0, 1, 3, 4, 6],
+        'F' | 'f' => &[0, 1, 3, 4],
+        'H' => &[1, 2, 3, 4, 5],
+        'h' => &[1, 3, 4, 5],
+        'L' | 'l' => &[1, 4, 6],
+        'o' => &[3, 4, 5, 6],
+        'P' | 'p' => &[0, 1, 2, 3, 4],
+        'r' | 'R' => &[3, 4],
+        'u' => &[4, 5, 6],
+        'U' => &[1, 2, 4, 5, 6],
+        'Y' => &[1, 2, 3, 5, 6],
+        _ => &[],
+    };
+    let mut on = [false; 7];
+    for &s in segs {
+        on[s] = true;
+    }
+    on
+}
+
+/// 段填充多边形（`drawSegment` 的 fill 分支；坐标相对数字原点，整数运算照抄）。
+/// 段 3（中横）在段厚为奇数时 Qt 有专门的 `width & 1` 修正。
+fn lcd_segment_polygon(seg: usize, seg_len: i32, width: i32) -> Vec<(f64, f64)> {
+    let l = seg_len;
+    let w = width;
+    let p = |x: i32, y: i32| (x as f64, y as f64);
+    match seg {
+        0 => vec![p(0, 0), p(l - 1, 0), p(l - w - 1, w), p(w, w)],
+        1 => vec![
+            p(0, 1),
+            p(w, 1 + w),
+            p(w, 1 + l - w / 2 - 2),
+            p(0, 1 + l - 2),
+        ],
+        2 => vec![
+            p(l - 1, 1),
+            p(l - 1, 1 + l - 2),
+            p(l - 1 - w, 1 + l - w / 2 - 2),
+            p(l - 1 - w, 1 + w),
+        ],
+        3 => {
+            let mut v = vec![p(0, l), p(w, l - w / 2), p(l - w - 1, l - w / 2), p(l - 1, l)];
+            if w & 1 == 1 {
+                v.push(p(l - w - 3, l + w / 2 + 1));
+                v.push(p(w + 2, l + w / 2 + 1));
+            } else {
+                v.push(p(l - w - 1, l + w / 2));
+                v.push(p(w, l + w / 2));
+            }
+            v
+        }
+        4 => vec![
+            p(0, l + 1),
+            p(w, l + 1 + w / 2),
+            p(w, l + 1 + l - w - 2),
+            p(0, l + 1 + l - 2),
+        ],
+        5 => vec![
+            p(l - 1, l + 1),
+            p(l - 1, l + 1 + l - 2),
+            p(l - 1 - w, l + 1 + l - w - 2),
+            p(l - 1 - w, l + 1 + w / 2),
+        ],
+        6 => vec![
+            p(0, l * 2),
+            p(w, l * 2 - w),
+            p(l - w - 1, l * 2 - w),
+            p(l - 1, l * 2),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// 段的 1px 浮雕描边（`drawSegment` 的 shadow 分支）：`(是否浅色, 折线)`。
+/// 浅色 = QPalette::Light（light 表 `#E6E6E6`）、深色 = QPalette::Dark
+/// （`#E3E3E3`）；Filled 样式（默认）两者都画，golden 实测字内是
+/// 前景填充 + 这两条近白色描边，而不是「空心段」。
+fn lcd_segment_bevel(seg: usize, seg_len: i32, width: i32) -> Vec<(bool, Vec<(f64, f64)>)> {
+    let l = seg_len;
+    let w = width;
+    let p = |x: i32, y: i32| (x as f64, y as f64);
+    match seg {
+        0 => vec![
+            (true, vec![p(0, 0), p(l - 1, 0)]),
+            (
+                false,
+                vec![p(l - 1, 0), p(l - w - 1, w), p(w, w), p(0, 0)],
+            ),
+        ],
+        1 => vec![
+            (true, vec![p(0, 1), p(w, 1 + w)]),
+            (
+                false,
+                vec![p(w, 1 + w), p(w, 1 + l - w / 2 - 2), p(0, 1 + l - 2)],
+            ),
+            (true, vec![p(0, 1 + l - 2), p(0, 1)]),
+        ],
+        2 => vec![
+            (
+                false,
+                vec![p(l - 1, 1), p(l - 1, 1 + l - 2), p(l - 1 - w, 1 + l - w / 2 - 2)],
+            ),
+            (
+                true,
+                vec![p(l - 1 - w, 1 + l - w / 2 - 2), p(l - 1 - w, 1 + w), p(l - 1, 1)],
+            ),
+        ],
+        3 => {
+            let mut v = vec![
+                (
+                    true,
+                    vec![p(0, l), p(w, l - w / 2), p(l - w - 1, l - w / 2), p(l - 1, l)],
+                ),
+            ];
+            if w & 1 == 1 {
+                v.push((
+                    false,
+                    vec![p(l - 1, l), p(l - w - 3, l + w / 2 + 1), p(w + 2, l + w / 2 + 1), p(0, l)],
+                ));
+            } else {
+                v.push((
+                    false,
+                    vec![p(l - 1, l), p(l - w - 1, l + w / 2), p(w, l + w / 2), p(0, l)],
+                ));
+            }
+            v
+        }
+        4 => vec![
+            (true, vec![p(0, l + 1), p(w, l + 1 + w / 2)]),
+            (
+                false,
+                vec![p(w, l + 1 + w / 2), p(w, l + 1 + l - w - 2), p(0, l + 1 + l - 2)],
+            ),
+            (true, vec![p(0, l + 1 + l - 2), p(0, l + 1)]),
+        ],
+        5 => vec![
+            (
+                false,
+                vec![p(l - 1, l + 1), p(l - 1, l + 1 + l - 2), p(l - 1 - w, l + 1 + l - w - 2)],
+            ),
+            (
+                true,
+                vec![p(l - 1 - w, l + 1 + l - w - 2), p(l - 1 - w, l + 1 + w / 2), p(l - 1, l + 1)],
+            ),
+        ],
+        6 => vec![
+            (
+                true,
+                vec![p(0, l * 2), p(w, l * 2 - w), p(l - w - 1, l * 2 - w), p(l - 1, l * 2)],
+            ),
+            (false, vec![p(l - 1, l * 2), p(0, l * 2)]),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// QLCDNumber 等价控件（Filled 段样式，无边框）。
+///
+/// T60：改为 **CPU 光栅 + 位图**——QPainter 的 cosmetic 1px 笔在 45° 斜边上按
+/// `QCosmeticStroker::drawLineAA` 分摊 0.5/0.5 覆盖率，gpui 的 Slug 路径按几何
+/// 面积会给出 0.35/0.7/0.35 的三像素带（33 个 >40 差值）。位图路径见
+/// [`lcd_raster`]：填充 = 每像素多边形裁剪面积，浮雕 = 逐边 DDA 移植。
+fn lcd_number(
+    display: &str,
+    width: f64,
+    height: f64,
+    p: &theme::Palette,
+) -> gpui_kit::AnyElement {
+    let ndigits = display.chars().count();
+    let m = lcd_metrics(width as i32, height as i32, ndigits, false);
+    // 「填充多边形 + 浮雕折线」（数字局部坐标，未加 +0.5；光栅器负责半像素）。
+    let mut shapes: Vec<lcd_raster::Shape> = Vec::new();
+    for (i, ch) in display.chars().enumerate() {
+        let dx = (m.x_offset + m.advance * i as i32) as f64;
+        let dy = m.y_offset as f64;
+        let shift = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
+            pts.iter().map(|&(x, y)| (x + dx, y + dy)).collect()
+        };
+        for (seg, on) in lcd_segments(ch).iter().enumerate() {
+            if !on {
+                continue;
+            }
+            let poly = shift(&lcd_segment_polygon(seg, m.seg_len, m.width));
+            let bevels = lcd_segment_bevel(seg, m.seg_len, m.width)
+                .into_iter()
+                .map(|(light, pts)| (light, shift(&pts)))
+                .collect();
+            shapes.push((poly, bevels));
+        }
+    }
+    lcd_raster_element(&shapes, display, width as i32, height as i32, p)
+}
+
+/// 位图渲染 + 缓存。`Gallery::render` 每帧重建页面，`img()` 的贴图若每帧新
+/// `Arc` 会反复上传/驻留；按（文案、尺寸、缩放、四种颜色）哈希缓存同一张图。
+fn lcd_raster_element(
+    shapes: &[lcd_raster::Shape],
+    display: &str,
+    width: i32,
+    height: i32,
+    p: &theme::Palette,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::{img, px, IntoElement, ObjectFit, Styled};
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<u64, Arc<gpui_kit::RenderImage>>>> = OnceLock::new();
+
+    let scale = ui_scale();
+    let bg = p.base();
+    let fg = p.window_text();
+    let light = p.q(theme::ColorGroup::Normal, theme::Role::Light);
+    let dark = p.q(theme::ColorGroup::Normal, theme::Role::Dark);
+    let style = lcd_raster::LcdStyle {
+        bg: [bg.r * 255.0, bg.g * 255.0, bg.b * 255.0],
+        fg: [fg.r * 255.0, fg.g * 255.0, fg.b * 255.0],
+        fg_alpha: fg.a,
+        light: [light.r * 255.0, light.g * 255.0, light.b * 255.0],
+        dark: [dark.r * 255.0, dark.g * 255.0, dark.b * 255.0],
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    display.hash(&mut hasher);
+    width.hash(&mut hasher);
+    height.hash(&mut hasher);
+    scale.to_bits().hash(&mut hasher);
+    for c in [bg, fg, light, dark] {
+        for v in [c.r, c.g, c.b, c.a] {
+            v.to_bits().hash(&mut hasher);
+        }
+    }
+    let key = hasher.finish();
+
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let picture = {
+        let mut map = cache.lock().unwrap();
+        map.entry(key)
+            .or_insert_with(|| {
+                let raster = lcd_raster::render(shapes, width, height, scale, &style);
+                let rgba = image::RgbaImage::from_raw(raster.width, raster.height, raster.rgba)
+                    .expect("LCD 位图尺寸一致");
+                Arc::new(gpui_kit::RenderImage::new(vec![
+                    icons::render::to_gpui_frame(image::Frame::new(rgba)),
+                ]))
+            })
+            .clone()
+    };
+
+    img(picture)
+        .w(px(width as f32))
+        .h(px(height as f32))
+        .object_fit(ObjectFit::Fill)
+        .into_any_element()
+}
+
+/// LCDNumber 页：QLCDNumber（82×64、Dec、2 位、显示「08」、NoFrame）+
+/// `DLCDNumber.png` 568×444（T33）。
+///
+/// 对照 Qt collections 的 LCDNumber 页（golden/14-LCDNumber.png）：
+/// - `lcdnumberexample.cpp`：VBox = LCDNumber + spacing 30 + 568×444 图 +
+///   底部 20；两项都水平居中（golden 实测 LCD 中心 1284、图中心 1284）。
+/// - Qt 的 DFrame 固定高 630，QVBoxLayout 把多出的 72px 分给两个单元格，
+///   golden 里 LCD→图间距实测 53（不是 30）；gallery 按示例代码的 spacing
+///   30 排布，页面级垂直偏移与 Qt 的 frame 余量不同（已记 known-issues）。
+/// - 82×64 / 2 位的整数几何：segLen 26、段厚 5、步进 31、偏移 (12,6)，
+///   与 golden 的八字段位置逐像素对齐（1255/1287 起，宽 26，高 53）。
+fn build_lcdnumber_page(p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, img, px, IntoElement, ObjectFit, Styled};
+
+    const LCD_W: f64 = 82.0;
+    const LCD_H: f64 = 64.0;
+    const IMG_W: f64 = 568.0;
+    const IMG_H: f64 = 444.0;
+
+    let panel = div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_shrink_0()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.frame_border().to_hsla())
+        .bg(p.base().to_hsla())
+        .p(px(10.))
+        .child(lcd_number("08", LCD_W, LCD_H, p))
+        .child(div().h(px(30.)).flex_shrink_0())
+        .child(
+            img(dlcdnumber_picture())
+                .flex_shrink_0()
+                .w(px(IMG_W as f32))
+                .h(px(IMG_H as f32))
+                .object_fit(ObjectFit::Fill),
+        );
+
+    div()
+        .id("lcdnumber-page")
+        .h(px(725.))
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .flex()
+        .flex_col()
+        .p(px(16.))
+        .overflow_y_scroll()
+        .child(
+            div()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child("DLCDNumber"),
+        )
+        .child(
+            div()
+                .mt(px(4.))
+                .max_w(px(760.))
+                .text_size(px(13.))
+                .line_height(px(20.))
+                .text_color(p.text_tips().to_hsla())
+                .child("需要用到电子数字的地方。"),
+        )
+        .child(
+            div()
+                .mt(px(2.))
+                .max_w(px(760.))
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(p.text_tips().to_hsla())
+                .child(
+                    "QLCDNumber（Dec 模式、2 位、显示 08、无边框）：Filled 段样式 = \
+                     前景填充 + QPalette Light/Dark 1px 浮雕；本示例不接收输入。",
+                ),
+        )
+        .child(
+            div()
+                .mt(px(10.))
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(panel),
+        )
         .into_any_element()
 }
 
@@ -3222,19 +6280,6 @@ fn system_icon_samples() -> (Vec<String>, Vec<String>) {
                 .collect()
         })
         .unwrap_or_default();
-    let svg: Vec<String> = ["actions", "apps", "devices"]
-        .iter()
-        .flat_map(|ctx| {
-            std::fs::read_dir(format!("/usr/share/icons/bloom/{ctx}"))
-                .map(|rd| {
-                    rd.filter_map(|e| e.ok())
-                        .filter_map(|e| e.file_name().into_string().ok())
-                        .filter_map(|n| n.parse::<u32>().ok().map(|_| format!("{ctx}/")))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        })
-        .collect();
     let mut dci = dci;
     dci.sort();
     let mut dci: Vec<String> = dci
@@ -3245,41 +6290,27 @@ fn system_icon_samples() -> (Vec<String>, Vec<String>) {
     if dci.is_empty() {
         dci.push("App".into());
     }
-    // SVG 名单：优先经典动作图标，缺则扫描
-    let mut svg_names: Vec<String> = vec![
-        "search".into(),
-        "media-eject-symbolic".into(),
-        "view-list-icons".into(),
-    ];
-    for ctx in ["actions", "apps", "devices", "places", "status", "mimetypes"] {
-        let dir = format!("/usr/share/icons/bloom/{ctx}");
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            for size_dir in rd.filter_map(|e| e.ok()).map(|e| e.path()) {
-                if let Ok(files) = std::fs::read_dir(&size_dir) {
-                    for f in files.filter_map(|e| e.ok()) {
-                        if let Some(n) = f.file_name().into_string().ok() {
-                            if let Some(base) = n.strip_suffix(".svg") {
-                                if !svg_names.iter().any(|x| x == base) && base.len() < 40 {
-                                    svg_names.push(base.to_string());
-                                }
-                            }
-                        }
-                        if svg_names.len() >= 15 {
-                            break;
-                        }
-                    }
-                }
-                if svg_names.len() >= 15 {
-                    break;
-                }
-            }
-        }
-        if svg_names.len() >= 15 {
-            break;
-        }
-    }
-    svg_names.truncate(15);
-    let _ = svg;
+    // SVG 名单**固定**（按 T58 复核：14 个 bloom 动作图标全部可解析）。
+    // 旧实现用 read_dir 扫描填充，目录顺序不同会让回归截图漂移。
+    let svg_names: Vec<String> = [
+        "search",
+        "media-eject-symbolic",
+        "view-list-icons",
+        "view-refresh",
+        "media-playback-start",
+        "media-seek-backward",
+        "go-down",
+        "folder-new",
+        "go-next",
+        "help-contents",
+        "window-close",
+        "document-save",
+        "go-up",
+        "media-playback-pause",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     (dci, svg_names)
 }
 
@@ -3324,27 +6355,62 @@ fn build_icons_page(p: &theme::Palette) -> gpui_kit::AnyElement {
         .map(|n| {
             let icon = DtkIcon::from_theme(n.clone())
                 .size(px(24.))
-                .color(p.text().to_hsla())
+                .into_any_element();
+            cell(n, icon, p)
+        })
+        .collect::<Vec<_>>();
+
+    // 符号 DCI：真实 palette 绑定（role 0 = Foreground），由 DtkIcon 按
+    // DDciIconEngine::dciPalettle 自动绑 windowText——亮态深字 / 暗态白字。
+    let symbolic_names: Vec<String> = [
+        "network-wireless-6-high-symbolic",
+        "network-vpn-active-symbolic",
+        "network-error-symbolic",
+        "network-offline-symbolic",
+        "keyboard-symbolic",
+        "network-hotspot",
+        "network-mobile-4g-on",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let symbolic_row = symbolic_names
+        .into_iter()
+        .map(|n| {
+            let icon = DtkIcon::from_theme(n.clone())
+                .size(px(24.))
                 .into_any_element();
             cell(n, icon, p)
         })
         .collect::<Vec<_>>();
 
     // palette 着色演示：系统 bloom 图标的图层均无 palette 绑定（实测 0/1756），
-    // 着色填充是 DTK 内置图标的机制——这里克隆真实图层并强制绑定 Foreground
-    // 走 paint_layer 管线展示两种角色色。
+    // 着色填充是 DTK 内置图标的机制——这里克隆真实图层并强制绑定 4 个角色
+    // 走 paint_layer 管线展示角色→颜色映射（Foreground/Background/
+    // HighlightForeground/Highlight）。
     fn first_dci_name() -> String {
-        std::fs::read_dir("/usr/share/dsg/icons/bloom")
+        // 优先取真实 role-0 绑定的符号图标（root 级 dsg 图标），退回 bloom 首项。
+        for cand in [
+            "network-wireless-6-high-symbolic",
+            "network-vpn-active-symbolic",
+            "keyboard-symbolic",
+        ] {
+            if std::path::Path::new(&format!("/usr/share/dsg/icons/{cand}.dci")).is_file() {
+                return cand.to_string();
+            }
+        }
+        let mut names: Vec<String> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .filter_map(|e| {
                         let n = e.file_name().into_string().ok()?;
                         n.strip_suffix(".dci").map(str::to_owned)
                     })
-                    .min()
-                    .unwrap_or_else(|| "App".into())
+                    .collect()
             })
-            .unwrap_or_else(|_| "App".into())
+            .unwrap_or_default();
+        names.sort();
+        names.into_iter().next().unwrap_or_else(|| "App".into())
     }
 
     let demo_row = palette_demo_cells(p, &first_dci_name(), &|n, el, p| {
@@ -3353,11 +6419,13 @@ fn build_icons_page(p: &theme::Palette) -> gpui_kit::AnyElement {
 
     gpui_kit::div()
         .id("icons-page")
+        .h(px(725.))
         .flex_1()
         .flex()
         .flex_col()
-        .gap(px(12.))
+        .gap(px(10.))
         .p(px(16.))
+        .min_h_0()
         .overflow_y_scroll()
         .child(
             gpui_kit::div()
@@ -3369,19 +6437,28 @@ fn build_icons_page(p: &theme::Palette) -> gpui_kit::AnyElement {
             gpui_kit::div()
                 .text_size(px(13.))
                 .text_color(p.text_tips().to_hsla())
-                .child("系统图标：DCI（dsg/bloom）+ XDG SVG 兜底 + DCI palette 着色。"),
+                .child("系统图标：DCI（dsg/bloom）+ XDG SVG 兜底 + DCI palette 4 角色着色。"),
         )
         .child(section("DCI（dsg icons）", dci_row, p))
-        .child(section("XDG SVG（/usr/share/icons/bloom）", svg_row, p))
         .child(section(
-            "DCI palette 着色（克隆真实图层，强制绑定 Foreground）",
+            "DCI 符号图标（palette Foreground 自动绑 windowText，亮暗两态）",
+            symbolic_row,
+            p,
+        ))
+        .child(section(
+            "XDG SVG（/usr/share/icons/bloom，内嵌 ColorScheme 原色）",
+            svg_row,
+            p,
+        ))
+        .child(section(
+            "DCI palette 4 角色（克隆真实图层，强制绑定角色）",
             demo_row,
             p,
         ))
         .into_any_element()
 }
 
-/// 着色演示：克隆一个真实 DCI 图层，绑定 Foreground 角色，两种角色色填充。
+/// 着色演示：克隆一个真实 DCI 图层，绑定 palette 角色，按 4 个角色分别填充。
 fn palette_demo_cells(
     p: &theme::Palette,
     dci_name: &str,
@@ -3408,15 +6485,18 @@ fn palette_demo_cells(
         return vec![];
     };
 
-    let variants: Vec<(&str, theme::DtkColor)> = vec![
-        ("Highlight", p.highlight()),
-        ("TextWarning", p.text_warning()),
+    // 4 角色各取一个高区分度主题色（仅为可视演示；真实 role-0 绑定见符号 DCI 行）。
+    let variants: Vec<(&str, PaletteRole, theme::DtkColor)> = vec![
+        ("Foreground", PaletteRole::Foreground, p.highlight()),
+        ("Background", PaletteRole::Background, p.text_warning()),
+        ("HighlightFG", PaletteRole::HighlightForeground, p.text()),
+        ("Highlight", PaletteRole::Highlight, p.text_title()),
     ];
     variants
         .into_iter()
-        .filter_map(|(label, color)| {
+        .filter_map(|(label, role, color)| {
             let mut l = layer.clone();
-            l.role = PaletteRole::Foreground;
+            l.role = role;
             l.hue = 0;
             l.saturation = 0;
             l.lightness = 0;
@@ -3424,15 +6504,15 @@ fn palette_demo_cells(
             l.green = 0;
             l.blue = 0;
             l.alpha = 0;
-            let frames = paint_layer(
-                &l,
-                Some(&DciIconPalette {
-                    foreground: Some(color),
-                    ..Default::default()
-                }),
-                1.0,
-            )
-            .ok()?;
+            // 把演示色放进**该角色对应**的槽位（否则 color_for 取不到色，
+            // 蒙版保持白色，在浅色底上不可见）。
+            let palette = DciIconPalette {
+                foreground: (role == PaletteRole::Foreground).then_some(color),
+                background: (role == PaletteRole::Background).then_some(color),
+                highlight_foreground: (role == PaletteRole::HighlightForeground).then_some(color),
+                highlight: (role == PaletteRole::Highlight).then_some(color),
+            };
+            let frames = paint_layer(&l, Some(&palette), 1.0).ok()?;
             let frame = frames.into_iter().next()?;
             let el = gpui_kit::img(Arc::new(gpui_kit::RenderImage::new(vec![
                 icons::render::to_gpui_frame(image::Frame::new(frame.image)),
@@ -3475,6 +6555,7 @@ fn section<T: IntoElement>(
 /// Effects 页：水波进度 / 圆环进度（可点击）/ 跑马灯（T23）。
 fn build_effects_page(
     g: &mut Gallery,
+    window: &mut Window,
     cx: &gpui_kit::App,
     p: &theme::Palette,
 ) -> gpui_kit::AnyElement {
@@ -3580,7 +6661,19 @@ fn build_effects_page(
     let tick_direction = g.tick_direction;
     let tick_text_color = p.text().to_hsla();
     let tick_bg = p.item_background().to_hsla();
-    let tick = TickEffect::new("tick-demo", move || {
+    // Qt 的动画长度 = 内容 widget 的自然宽度（可超出视口，如 MPRIS 长标题）。
+    // 文本按 Medium 500 渲染，measure_text_width 用默认字重 → 留 12px 余量。
+    const TICK_TEXT: &str = "DTickEffect 跑马灯：内容按 30px/s 循环滚动，两份副本首尾相接。";
+    let tick_len = widgets::measure_text_width(
+        window,
+        TICK_TEXT,
+        widgets::TAB_FONT_FAMILY,
+        14.0,
+    )
+    .ceil()
+        + 20.0
+        + 12.0;
+    let mut tick = TickEffect::new("tick-demo", move || {
         div()
             .size_full()
             .flex()
@@ -3589,12 +6682,17 @@ fn build_effects_page(
             .bg(tick_bg)
             .text_size(px(14.))
             .text_color(tick_text_color)
-            .child("DTickEffect 跑马灯：内容按 30px/s 循环滚动，两份副本首尾相接。")
+            .child(TICK_TEXT)
             .into_any_element()
     })
     .size(360., 32.)
+    .content_length(tick_len)
     .direction(tick_direction)
     .playing(tick_playing);
+    // 截图模式固定相位（t=0.4 → 主副本 144px），与 C++ 探针的位移规则同源。
+    if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        tick = tick.phase(0.4);
+    }
 
     let tick_toggle = PushButton::new(
         "tick-toggle",
@@ -4008,20 +7106,30 @@ impl Gallery {
         ] {
             cx.observe(st, |_, _, cx| cx.notify()).detach();
         }
-        // 进度特效族（T23）：主水波 60% 运行；第二只冻结在 6s 相位（双波层可见，
-        // 截图可复现）；第三只 100% 静态（35% 字号）。
-        let water_state = cx.new(|_| widgets::WaterProgressState::new().with_value(60));
-        widgets::start_water_progress(&water_state, cx);
+        // 进度特效族（T23）：主水波 60% 运行；第二只冻结在 183 tick 相位（双波层
+        // 可见，截图可复现）；第三只 100% 静态（35% 字号）。相位取 33ms 的整数倍
+        // （6039 / 9009ms），与 C++ 探针的 tick 数一致（T53）。
+        let water_state = if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            cx.new(|_| {
+                widgets::WaterProgressState::new()
+                    .with_value(60)
+                    .with_elapsed_ms(3003.0)
+            })
+        } else {
+            let st = cx.new(|_| widgets::WaterProgressState::new().with_value(60));
+            widgets::start_water_progress(&st, cx);
+            st
+        };
         cx.observe(&water_state, |_, _, cx| cx.notify()).detach();
         let water_frozen = cx.new(|_| {
             widgets::WaterProgressState::new()
                 .with_value(99)
-                .with_elapsed_ms(6000.0)
+                .with_elapsed_ms(6039.0)
         });
         let water_done = cx.new(|_| {
             widgets::WaterProgressState::new()
                 .with_value(100)
-                .with_elapsed_ms(9000.0)
+                .with_elapsed_ms(9009.0)
         });
         // 编辑族（T24）：面包屑用 "/" 分隔（路径演示）；只读样例展示 tagColor
         // 圆点；快捷键从 Ctrl+Shift+S 起录；IPv4 预填 192.168.1.10。
@@ -4095,7 +7203,11 @@ impl Gallery {
                 widgets::SortIndicator::Down,
                 widgets::SortIndicator::None,
             ],
-            scroll_state: cx.new(|_| widgets::ScrollAreaState::default()),
+            scroll_state: {
+                let st = cx.new(|_| widgets::ScrollAreaState::default());
+                cx.observe(&st, |_, _, cx| cx.notify()).detach();
+                st
+            },
             alert_line,
             alert_spin,
             tabbar_state: cx.new(|_| widgets::TabBarState::demo()),
@@ -4104,6 +7216,8 @@ impl Gallery {
                 if let Some(image) = load_sample_image() {
                     state.set_image(image);
                 }
+                // collections 示例：setImage 后显式 fitToWidget()。
+                state.fit_to_widget();
                 state
             }),
             tooltip_state,
@@ -4140,6 +7254,30 @@ impl Gallery {
             license_selected: 0,
             license_info: demo_license_info(),
             license_texts: demo_license_texts(),
+            menu_hovered: false,
+            menu_painted_once: false,
+            menu_popup: None,
+            menu_image_origin: (0.0, 0.0),
+            menu_root_origin: (0.0, 0.0),
+            menu_root_size: (0.0, 0.0),
+            rb_dragging: false,
+            rb_origin: (0.0, 0.0),
+            rb_current: (0.0, 0.0),
+            rb_area_origin: (0.0, 0.0),
+            dark: false,
+            cal_year: 2026,
+            cal_month: 11,
+            cal_selected: CalDate { year: 2026, month: 11, day: 29 },
+            cal_popup: CalPopup::None,
+            cal_hover_btn: None,
+            cal_press_btn: None,
+            cal_year_editing: false,
+            cal_year_buffer: String::new(),
+            cal_year_selected: false,
+            cal_year_focus: cx.focus_handle(),
+            cal_origin: (0.0, 0.0),
+            cal_root_origin: (0.0, 0.0),
+            cal_root_size: (0.0, 0.0),
             fd_open: true,
             fd_mode: FileDialogMode::SaveFile,
             fd_view: FileViewMode::Icon,
@@ -4195,6 +7333,15 @@ impl Gallery {
         );
         cx.notify();
     }
+
+    /// T30：关闭 DMenu 右键菜单（QMenu::aboutToHide：恢复满 alpha 描边）。
+    fn close_menu_popup(&mut self, cx: &mut Context<Self>) {
+        if self.menu_popup.take().is_some() {
+            self.menu_hovered = false;
+            self.menu_painted_once = true;
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Gallery {
@@ -4202,6 +7349,7 @@ impl Render for Gallery {
         use gpui_kit::div;
         let p = cx.dtk_palette().clone();
         let dark = cx.dtk_is_dark();
+        self.dark = dark;
         let sel = self.selected;
         let nav_handle = self.handle.clone();
 
@@ -4287,6 +7435,8 @@ impl Render for Gallery {
             build_edit_page(self, window, cx, &p)
         } else if sel == 2 {
             build_selectors_page(self, cx, &p)
+        } else if sel == 3 {
+            build_menu_page(self, &p)
         } else if sel == 4 {
             build_listview_page(self, &p)
         } else if sel == 5 {
@@ -4303,6 +7453,12 @@ impl Render for Gallery {
             build_layout_page(&p)
         } else if sel == 11 {
             build_scrollbar_page(self, &p)
+        } else if sel == 12 {
+            build_rubberband_page(self, &p)
+        } else if sel == 13 {
+            build_widget_page(self, &p)
+        } else if sel == 14 {
+            build_lcdnumber_page(&p)
         } else if sel == 15 {
             build_imageviewer_page(self, &p)
         } else if sel == PAGES.len() {
@@ -4316,7 +7472,7 @@ impl Render for Gallery {
         } else if sel == PAGES.len() + 4 {
             build_drawer_page(self, cx, &p)
         } else if sel == PAGES.len() + 5 {
-            build_effects_page(self, cx, &p)
+            build_effects_page(self, window, cx, &p)
         } else if sel == PAGES.len() + 6 {
             build_edits_page(self, cx, &p)
         } else if sel == PAGES.len() + 7 {
@@ -4336,6 +7492,9 @@ impl Render for Gallery {
             .bg(p.window().to_hsla())
             .text_color(p.text().to_hsla())
             .font_family("Noto Sans CJK SC")
+            // T35：gpui（swash）无 hinting+gamma，Regular 笔画比 Qt 细一档；
+            // 用 DTK_T35_WEIGHT=medium/bold 实验标定，最终值待定稿。
+            .font_weight(t35_weight())
             .child(
                 TitleBar::new().child(
                     gpui_kit::div()
@@ -4420,7 +7579,7 @@ fn build_tooltip_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyEleme
                 .flex_col()
                 .gap(px(4.))
                 .child(stage().child(widgets::ToolTip::new("这是常显的 DToolTip 提示文本 ToolTip")))
-                .child(caption("DTipLabel · T7=13px · TextTips 60% · 宽 = 文本 + 8")),
+                .child(caption("QTipLabel · 16px · TextTips 60% · 宽 = 文本+6、高 = 行高+4")),
         );
 
     // ---- DArrowRectangle：四向默认箭头 -----------------------------------
@@ -4593,7 +7752,7 @@ fn build_tooltip_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyEleme
                 .text_size(px(13.))
                 .line_height(relative(1.4))
                 .text_color(p.text_tips().to_hsla())
-                .child("DToolTip（DTipLabel）：T7 字号、TextTips 60%、无边框、平台窗口圆角 8/6（紧凑/普通）、约 2s 延迟出现。DArrowRectangle：四向尖角 popup，radius 3、箭头 12×8/16×16、1px rgba(0,0,0,.1) 描边、阴影 blur 20 offset (0,5)。"),
+                .child("DToolTip：屏上是 Qt QTipLabel（应用字体 16px、TextTips 60%、宽 = 文本 advance + 6、高 = 行高 + 4），圆角 8/6、1px rgba(0,0,0,.1) 描边、平台阴影，约 2s 延迟出现。DArrowRectangle：四向尖角 popup，radius 3、箭头 12×8/16×16、圆角箭头 40×24、1px 描边、阴影 blur 20 offset (0,5)。"),
         )
         .child(section("DToolTip", "悬停按钮 2s 后出现提示（与 collections 的 setToolTip 行为一致）；右侧为常显样例。"))
         .child(tip_row)
@@ -4626,4 +7785,415 @@ fn build_tooltip_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyEleme
         )
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod menu_page_tests {
+    use super::{dmenu_region_contains, dmenu_stroke_opacity};
+
+    #[test]
+    fn region_matches_qt_rect_union() {
+        // QRect(278,136,259,100) ∪ QRect(76,236,461,109)
+        assert!(dmenu_region_contains(300.0, 150.0));
+        assert!(dmenu_region_contains(100.0, 250.0));
+        assert!(dmenu_region_contains(76.0, 236.0));
+        assert!(!dmenu_region_contains(270.0, 150.0)); // 上矩形左侧
+        assert!(!dmenu_region_contains(540.0, 300.0)); // 下矩形右侧
+        assert!(!dmenu_region_contains(100.0, 100.0)); // 区域上方
+        assert!(!dmenu_region_contains(400.0, 350.0)); // 区域下方
+    }
+
+    #[test]
+    fn stroke_opacity_is_triangle_wave() {
+        assert_eq!(dmenu_stroke_opacity(0.0), 1.0);
+        assert_eq!(dmenu_stroke_opacity(0.25), 0.5);
+        assert_eq!(dmenu_stroke_opacity(0.5), 0.0);
+        assert_eq!(dmenu_stroke_opacity(0.75), 0.5);
+        assert_eq!(dmenu_stroke_opacity(1.0), 1.0);
+        // 与 Qt 一致：前 1s 255→0、后 1s 0→255。
+        assert!(dmenu_stroke_opacity(0.1) > dmenu_stroke_opacity(0.4));
+        assert!(dmenu_stroke_opacity(0.6) < dmenu_stroke_opacity(0.9));
+    }
+}
+
+#[cfg(test)]
+mod rubberband_page_tests {
+    use super::{rubberband_glow, rubberband_inner, rubberband_rect, rubberband_stroke};
+
+    #[test]
+    fn rect_normalizes_reverse_drag() {
+        let forward = rubberband_rect((40.0, 30.0), (340.0, 180.0));
+        let reverse = rubberband_rect((340.0, 180.0), (40.0, 30.0));
+        assert_eq!(forward, (40.0, 30.0, 300.0, 150.0));
+        assert_eq!(forward, reverse);
+        // 混合方向：左上、右下各自归一化（QRect::normalized）。
+        assert_eq!(
+            rubberband_rect((100.0, 200.0), (20.0, 50.0)),
+            (20.0, 50.0, 80.0, 150.0)
+        );
+    }
+
+    #[test]
+    fn rect_handles_axis_only_and_zero_drag() {
+        assert_eq!(
+            rubberband_rect((10.0, 10.0), (110.0, 10.0)),
+            (10.0, 10.0, 100.0, 0.0)
+        );
+        assert_eq!(
+            rubberband_rect((10.0, 10.0), (10.0, 60.0)),
+            (10.0, 10.0, 0.0, 50.0)
+        );
+        // 按下未移动：零尺寸（QRubberBand 以 show 显示一个点）。
+        assert_eq!(
+            rubberband_rect((5.0, 5.0), (5.0, 5.0)),
+            (5.0, 5.0, 0.0, 0.0)
+        );
+    }
+
+    // T48 探针真值：主描边 Highlight α 71/255 ≈ 0.28（浅 accent #1F6EE7 /
+    // 深 #024CCA），内侧余晖同色 α 26/255 ≈ 0.10，跨度 < 2 无内线。
+    #[test]
+    fn stroke_is_highlight_at_twenty_eight_percent() {
+        for (dark, rgb) in [(false, 0x1F6EE7u32), (true, 0x024CCA)] {
+            let c = rubberband_stroke(dark);
+            assert!((c.a - 71.0 / 255.0).abs() < 0.001, "dark={dark}");
+            let g = rubberband_glow(dark);
+            assert!((g.a - 26.0 / 255.0).abs() < 0.001, "dark={dark}");
+            assert!(
+                (c.a - g.a).abs() > 0.1,
+                "余晖必须明显淡于主线 dark={dark} rgb={rgb:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn inner_rect_insets_one_pixel_and_skips_degenerate() {
+        assert_eq!(rubberband_inner((10.0, 20.0, 300.0, 150.0)), Some((11.0, 21.0, 298.0, 148.0)));
+        // w=1 / h=1（Qt 两边重合）：探针 --thin 实证无内线。
+        assert_eq!(rubberband_inner((200.0, 300.0, 1.0, 61.0)), None);
+        assert_eq!(rubberband_inner((200.0, 300.0, 61.0, 1.0)), None);
+        assert_eq!(rubberband_inner((5.0, 5.0, 0.0, 0.0)), None);
+        // 跨度恰为 2：内线是零宽轮廓（x+1..x+1），与 Qt w=2 行为同级。
+        assert_eq!(rubberband_inner((0.0, 0.0, 2.0, 40.0)), Some((1.0, 1.0, 0.0, 38.0)));
+    }
+}
+
+#[cfg(test)]
+mod widget_page_tests {
+    use super::{
+        cal_add_days, cal_add_months, cal_clamp_day, cal_day_kind, cal_days_in_month,
+        cal_nav_group, cal_weekday_index, calendar_month_grid, CalDate, CalDayKind, CAL_H,
+        CAL_MONTH_NAMES, CAL_WEEKDAY_NAMES, CAL_W,
+    };
+
+    fn d(year: i32, month: u32, day: u32) -> CalDate {
+        CalDate { year, month, day }
+    }
+
+    #[test]
+    fn weekday_index_is_monday_first() {
+        // golden：2026-11-01 落在「周日」列（周一开头 → 6）。
+        assert_eq!(cal_weekday_index(d(2026, 11, 1)), 6);
+        assert_eq!(cal_weekday_index(d(2026, 11, 29)), 6);
+        assert_eq!(cal_weekday_index(d(2026, 11, 2)), 0);
+        assert_eq!(cal_weekday_index(d(2024, 2, 29)), 3); // 周四
+        assert_eq!(cal_weekday_index(d(2026, 1, 1)), 3); // 周四
+        assert_eq!(cal_weekday_index(d(1970, 1, 1)), 3); // 周四（Unix 纪元）
+    }
+
+    #[test]
+    fn month_grid_starts_on_monday() {
+        let grid = calendar_month_grid(2026, 11);
+        // 首行 = 10/26(一) … 10/31(六) + 11/1(日)。
+        assert_eq!(grid[0][0], d(2026, 10, 26));
+        assert_eq!(grid[0][5], d(2026, 10, 31));
+        assert_eq!(grid[0][6], d(2026, 11, 1));
+        // 末行 = 11/30(一) + 12/1..12/6。
+        assert_eq!(grid[5][0], d(2026, 11, 30));
+        assert_eq!(grid[5][1], d(2026, 12, 1));
+        assert_eq!(grid[5][6], d(2026, 12, 6));
+        for (r, row) in grid.iter().enumerate() {
+            assert_eq!(cal_weekday_index(row[0]), 0, "第 {r} 行首列应为周一");
+            for c in 1..7 {
+                assert_eq!(row[c], cal_add_days(row[c - 1], 1));
+            }
+        }
+    }
+
+    #[test]
+    fn month_grid_contains_all_month_days() {
+        let grid = calendar_month_grid(2026, 11);
+        let days: Vec<u32> = grid
+            .iter()
+            .flatten()
+            .filter(|date| date.month == 11)
+            .map(|date| date.day)
+            .collect();
+        assert_eq!(days.len(), 30);
+        assert_eq!(days.first(), Some(&1));
+        assert_eq!(days.last(), Some(&30));
+        // 闰年二月：2024 有 29 天，2026 有 28 天。
+        assert_eq!(cal_days_in_month(2024, 2), 29);
+        assert_eq!(cal_days_in_month(2026, 2), 28);
+        assert_eq!(cal_days_in_month(2000, 2), 29); // 400 整除
+        assert_eq!(cal_days_in_month(1900, 2), 28); // 100 整除
+        let leap = calendar_month_grid(2024, 2);
+        assert!(leap.iter().flatten().any(|date| *date == d(2024, 2, 29)));
+        let common = calendar_month_grid(2026, 2);
+        assert!(!common.iter().flatten().any(|date| date.month == 2 && date.day == 29));
+    }
+
+    #[test]
+    fn month_arithmetic_wraps_and_clamps() {
+        assert_eq!(cal_add_months(2026, 11, 1), (2026, 12));
+        assert_eq!(cal_add_months(2026, 12, 1), (2027, 1));
+        assert_eq!(cal_add_months(2026, 1, -1), (2025, 12));
+        assert_eq!(cal_add_months(2026, 11, -11), (2025, 12));
+        assert_eq!(cal_clamp_day(2026, 11, 29), 29);
+        // QDate::addMonths：1/31 → 2/28（闰年 2/29）。
+        assert_eq!(cal_clamp_day(2026, 2, 31), 28);
+        assert_eq!(cal_clamp_day(2024, 2, 31), 29);
+        assert_eq!(cal_clamp_day(2026, 4, 31), 30);
+        assert_eq!(cal_clamp_day(2026, 1, 0), 1);
+    }
+
+    #[test]
+    fn day_kind_priority_matches_format_for_cell() {
+        let shown = (2026, 11);
+        let selected = d(2026, 11, 29);
+        // 本月周末 → accent 蓝。
+        assert_eq!(cal_day_kind(d(2026, 11, 1), shown, selected), CalDayKind::Weekend);
+        assert_eq!(cal_day_kind(d(2026, 11, 7), shown, selected), CalDayKind::Weekend);
+        // 本月工作日 → Text。
+        assert_eq!(cal_day_kind(d(2026, 11, 2), shown, selected), CalDayKind::Current);
+        // 非本月 → Disabled Text（Qt 在周末色之后 setForeground 覆盖）。
+        assert_eq!(
+            cal_day_kind(d(2026, 10, 31), shown, selected),
+            CalDayKind::OtherMonth
+        );
+        assert_eq!(
+            cal_day_kind(d(2026, 12, 5), shown, selected),
+            CalDayKind::OtherMonth
+        );
+        // 选中优先于一切（今日 29 是周日，仍显示实心圆）。
+        assert_eq!(cal_day_kind(selected, shown, selected), CalDayKind::Selected);
+    }
+
+    #[test]
+    fn nav_group_matches_probe_geometry() {
+        // t56 探针：十一月（3 字）→ 月钮 76、年钮 62、组左 127；七月（2 字）→ 58。
+        assert_eq!(cal_nav_group(2026, 11), (127.0, 76.0, 62.0));
+        assert_eq!(cal_nav_group(2026, 7), (136.0, 58.0, 62.0));
+        // 4 位年号 tenure：9999 与 2026 同宽。
+        assert_eq!(cal_nav_group(9999, 12).2, 62.0);
+    }
+
+    #[test]
+    fn widget_geometry_matches_golden() {
+        // golden 13-Widget.png：日历 392×337 = 导航 58 + 周标题 40 + 5×40 + 末行 39。
+        assert_eq!(CAL_W, 392.0);
+        assert_eq!(CAL_H, 337.0);
+        assert_eq!(CAL_W / 7.0, 56.0);
+    }
+
+    #[test]
+    fn labels_match_qt_locale() {
+        assert_eq!(CAL_MONTH_NAMES[10], "十一月");
+        assert_eq!(CAL_MONTH_NAMES[0], "一月");
+        assert_eq!(CAL_WEEKDAY_NAMES[0], "周一");
+        assert_eq!(CAL_WEEKDAY_NAMES[5], "周六");
+        assert_eq!(CAL_WEEKDAY_NAMES[6], "周日");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// LCDNumber 页（T33）单测：QLCDNumber 的段表与整数几何
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod lcd_page_tests {
+    use super::{lcd_metrics, lcd_segment_bevel, lcd_segment_polygon, lcd_segments};
+
+    #[test]
+    fn metrics_match_qt_integer_math() {
+        // 82×64 / 2 位（smallPoint=false）：与 golden 实测逐像素对齐。
+        // xSeg=82*5/13=31，ySeg=64*5/12=26 → segLen=26；段厚 5、步进 31、
+        // xOffset=(82-62+5)/2=12、yOffset=(64-52)/2=6。
+        let m = lcd_metrics(82, 64, 2, false);
+        assert_eq!(
+            (m.seg_len, m.width, m.advance, m.x_offset, m.y_offset),
+            (26, 5, 31, 12, 6)
+        );
+        // 3 位：xSeg=82*5/19=21 → segLen=21、段厚 4、步进 25、偏移 (5,11)。
+        let m3 = lcd_metrics(82, 64, 3, false);
+        assert_eq!(
+            (m3.seg_len, m3.width, m3.advance, m3.x_offset, m3.y_offset),
+            (21, 4, 25, 5, 11)
+        );
+        // smallPoint 的 digitSpace=2（Qt drawString 的分支）：
+        // xSeg=82*5/16=25 → segLen 25、步进 25*7/5=35、xOffset=(82-70+5)/2=8。
+        let ms = lcd_metrics(82, 64, 2, true);
+        assert_eq!((ms.seg_len, ms.advance, ms.x_offset), (25, 35, 8));
+    }
+
+    #[test]
+    fn segment_table_matches_get_segments() {
+        let on = |segs: &[usize]| {
+            let mut v = [false; 7];
+            for &s in segs {
+                v[s] = true;
+            }
+            v
+        };
+        assert_eq!(lcd_segments('0'), on(&[0, 1, 2, 4, 5, 6]));
+        assert_eq!(lcd_segments('1'), on(&[2, 5]));
+        assert_eq!(lcd_segments('2'), on(&[0, 2, 3, 4, 6]));
+        assert_eq!(lcd_segments('3'), on(&[0, 2, 3, 5, 6]));
+        assert_eq!(lcd_segments('4'), on(&[1, 2, 3, 5]));
+        assert_eq!(lcd_segments('5'), on(&[0, 1, 3, 5, 6]));
+        assert_eq!(lcd_segments('6'), on(&[0, 1, 3, 4, 5, 6]));
+        assert_eq!(lcd_segments('7'), on(&[0, 2, 5]));
+        assert_eq!(lcd_segments('8'), on(&[0, 1, 2, 3, 4, 5, 6]));
+        assert_eq!(lcd_segments('9'), on(&[0, 1, 2, 3, 5, 6]));
+        // 示例用的两位：中间段在 0 上熄灭、在 8 上点亮。
+        assert!(!lcd_segments('0')[3]);
+        assert!(lcd_segments('8')[3]);
+        assert_eq!(lcd_segments(' '), [false; 7]);
+        assert_eq!(lcd_segments('?'), [false; 7]);
+    }
+
+    #[test]
+    fn segment_polygons_match_qt_geometry() {
+        // 26/5：上横段 (0,0)→(25,0)→(20,5)→(5,5)。
+        assert_eq!(
+            lcd_segment_polygon(0, 26, 5),
+            vec![(0., 0.), (25., 0.), (20., 5.), (5., 5.)]
+        );
+        // 左上竖：起点 (0,1)，内缘 x=5、止于 1+l-w/2-2 = 23，外缘止于 25。
+        assert_eq!(
+            lcd_segment_polygon(1, 26, 5),
+            vec![(0., 1.), (5., 6.), (5., 23.), (0., 25.)]
+        );
+        // 中横（段厚奇数）：Qt 的 width&1 修正把内缘放宽到 7..18、y=29。
+        assert_eq!(
+            lcd_segment_polygon(3, 26, 5),
+            vec![
+                (0., 26.),
+                (5., 24.),
+                (20., 24.),
+                (25., 26.),
+                (18., 29.),
+                (7., 29.)
+            ]
+        );
+        // 下横：从 (0,52) 起，内缘 y=47。
+        assert_eq!(
+            lcd_segment_polygon(6, 26, 5),
+            vec![(0., 52.), (5., 47.), (20., 47.), (25., 52.)]
+        );
+        // 偶数段厚走另一分支：中横内缘 = l±w/2。
+        assert_eq!(
+            lcd_segment_polygon(3, 21, 4),
+            vec![
+                (0., 21.),
+                (4., 19.),
+                (16., 19.),
+                (20., 21.),
+                (16., 23.),
+                (4., 23.)
+            ]
+        );
+    }
+
+    #[test]
+    fn bevel_runs_switch_light_and_dark() {
+        // 上横：上缘 Light 一条、下缘+两侧 Dark 一条（Qt drawSegment 的
+        // LIGHT/DARK 切换）；顺序即绘制顺序。
+        let b0 = lcd_segment_bevel(0, 26, 5);
+        assert_eq!(b0.len(), 2);
+        assert_eq!(b0[0].0, true);
+        assert_eq!(b0[0].1, vec![(0., 0.), (25., 0.)]);
+        assert_eq!(b0[1].0, false);
+        assert_eq!(
+            b0[1].1,
+            vec![(25., 0.), (20., 5.), (5., 5.), (0., 0.)]
+        );
+        // 左上竖是三段：Light 起边、Dark 内缘、Light 收边（外缘回程）。
+        let b1 = lcd_segment_bevel(1, 26, 5);
+        assert_eq!(b1.len(), 3);
+        assert_eq!(
+            b1.iter().map(|(l, _)| *l).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+        assert_eq!(b1[2].1, vec![(0., 25.), (0., 1.)]);
+        // 每段都至少有一条浮雕折线，且首点是 Qt 的 ppt。
+        for seg in 0..7 {
+            let runs = lcd_segment_bevel(seg, 26, 5);
+            assert!(!runs.is_empty(), "段 {seg} 应有浮雕折线");
+            assert!(runs.iter().all(|(_, pts)| pts.len() >= 2));
+        }
+    }
+
+    /// T60：整幅光栅结果对 Qt 探针（`tools/probe/t60_lcdnumber.cpp`，Filled/亮）。
+    /// 斜边按 Qt 的 cosmetic 笔模型 = 两像素各约 0.5（152/198/214 的过渡相位），
+    /// 逐点容差 ±1（gpui 贴图管线再引入 ≤1 级舍入）。
+    #[test]
+    fn full_render_matches_qt_probe_samples() {
+        use super::lcd_raster::{self, LcdStyle};
+        let m = lcd_metrics(82, 64, 2, false);
+        let mut shapes: Vec<lcd_raster::Shape> = Vec::new();
+        for (i, ch) in "08".chars().enumerate() {
+            let dx = (m.x_offset + m.advance * i as i32) as f64;
+            let dy = m.y_offset as f64;
+            let shift = |pts: &[(f64, f64)]| -> Vec<(f64, f64)> {
+                pts.iter().map(|&(x, y)| (x + dx, y + dy)).collect()
+            };
+            for (seg, on) in lcd_segments(ch).iter().enumerate() {
+                if !on {
+                    continue;
+                }
+                shapes.push((
+                    shift(&lcd_segment_polygon(seg, m.seg_len, m.width)),
+                    lcd_segment_bevel(seg, m.seg_len, m.width)
+                        .into_iter()
+                        .map(|(light, pts)| (light, shift(&pts)))
+                        .collect(),
+                ));
+            }
+        }
+        let style = LcdStyle {
+            bg: [255.0; 3],
+            fg: [0.0; 3],
+            fg_alpha: 178.0 / 255.0,
+            light: [230.0; 3],
+            dark: [227.0; 3],
+        };
+        let r = lcd_raster::render(&shapes, 82, 64, 1.0, &style);
+        assert_eq!((r.width, r.height), (82, 64));
+        let px = |x: usize, y: usize| r.rgba[(y * 82 + x) * 4] as i32;
+        // 采样点 = 探针真值（上横左端斜边 / 左竖对角 / 中横 / 垂直浮雕行 / 下横）。
+        for &(x, y, want) in &[
+            (12, 6, 230),
+            (13, 6, 228),
+            (13, 7, 214),
+            (14, 7, 152),
+            (13, 8, 198),
+            (14, 8, 214),
+            (15, 8, 152),
+            (13, 9, 77),
+            (14, 9, 198),
+            (15, 9, 214),
+            (16, 9, 152),
+            (12, 20, 230),
+            (13, 20, 77),
+            (16, 20, 77),
+            (17, 20, 227),
+            (14, 30, 188),
+            (12, 31, 230),
+            (66, 32, 77),
+        ] {
+            let got = px(x, y);
+            assert!((got - want).abs() <= 1, "({x},{y}) got {got} want {want}");
+        }
+    }
 }

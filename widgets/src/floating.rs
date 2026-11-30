@@ -14,13 +14,21 @@
 //!   `max(2r, content+radius)`。发行版构建 `ENABLE_ANIMATIONS=0`（DConfig
 //!   `enableDtkAnimations`）时 **不画 1px 描边**；动画开启时描边 light 黑 12% /
 //!   dark 白 10%。
-//! - **DFloatingMessage**：布局 8px 内边距、5px 间距（动画开启 10px）、图标
+//!   **T51 阴影标定**：Qt 的 DDrawUtils::drawShadow 在内部把 α0.25 再乘 0.3 并做
+//!   大半径模糊，落在控件 6px 边距里的可见环峰值只有 **α4/255**（light 环剖面
+//!   自控件边 248,247,246,245,244,244；dark 37,37,37,37,36,36）。gpui 的
+//!   BoxShadow 没有这层内部衰减，旧实现 α0.25 直画 → 环峰值 Δ29（重 7 倍）。
+//!   这里用 [`FLOATING_SHADOW_ALPHA`]（换算好的等效 α）直接交给 BoxShadow。
+//! - **DFloatingMessage**：布局 8px 内边距、5px 间距、图标
 //!   DIconButton 30×30（`WA_TransparentForMouseEvents`）、QLabel 默认字体
 //!   （本机 12pt→16px、行高 24、Text 70%）、ResidentType 追加
 //!   DDialogCloseButton 32×32（`window-close_round` 图标：白/深灰圆 + 小 X）。
-//!   消息 body 宽度 = 内容自然宽 + 18（CT_FloatingWidget 的 radius 余量，
-//!   QBoxLayout 把它分给第一个可伸展项）+ 2×margins；高度 = 最大子项高
-//!   + 2×8 + 2×margins（oracle：临时 201×58、常驻 519×64 @16px 字体）。
+//!   **radius 余量 18 的归属**（CT_FloatingWidget 的 `content+radius`，QBoxLayout
+//!   把多出的宽度分给可伸展项）：有动作按钮 → 给按钮（DPushButton sizeHint 92 →
+//!   拉伸 110）；没有 → 给文本（临时 QLabel 160 → 178）。文本与按钮间距恒 5。
+//!   故常驻 519×64 = 6+8+30+5+304+5+110+5+32+8+6；临时 241×58 =
+//!   6+8+30+5+178+8+6。动画开启时 icon/label 之间 addSpacing(10)（+布局 spacing
+//!   5 = 15），其余间距仍 5。
 //! - **DMessageManager**：内容容器左右 margin 20、居中、底部对齐；布局
 //!   BottomToTop —— **旧消息在下、新消息在上**（oracle：第一条 y=174 …
 //!   第四条 y=0）。`TRANSIENT` 上限 3 条（仅 `sendMessage(icon,text)` 快捷
@@ -82,6 +90,15 @@ pub fn floating_frame_radius_for(_mode: SizeMode) -> f64 {
     FLOATING_WINDOW_RADIUS
 }
 
+/// PE_FloatingWidget 阴影的**等效** α（T51 标定）。
+///
+/// Qt 调用 `DDrawUtils::drawShadow(..., QColor(0,0,0,.25), blur, (0,offset))`，
+/// 其内部 `dropShadow` 再乘 0.3、并做 8px 模糊；窗口 6px 阴影边距里能看到的
+/// 只是模糊尾巴，环峰值实测 α≈4/255（light 244 on 248，dark 36 on 37）。
+/// gpui 的 BoxShadow 直接按 α 绘制、没有内部衰减，故这里用换算后的等效值：
+/// `0.25 × 4/29 ≈ 0.034`（旧实现 α0.25 → 环峰值 Δ29，重约 7 倍）。
+pub const FLOATING_SHADOW_ALPHA: f64 = 0.034;
+
 /// CT_FloatingWidget：`(2m + max(2r, content_w + r), 2m + max(2r, content_h))`。
 pub fn floating_size_for(
     content_width: f64,
@@ -95,9 +112,12 @@ pub fn floating_size_for(
 }
 
 /// PE_FloatingWidget 阴影（DDrawUtils::drawShadow(0,0,0,.25, blur, offset)）。
+///
+/// α 用 [`FLOATING_SHADOW_ALPHA`]（等效值，见常量文档）；blur/offset 沿用
+/// PM_FloatingWidgetShadowRadius / VOffset。
 pub fn floating_box_shadow(mode: SizeMode) -> BoxShadow {
     BoxShadow {
-        color: DtkColor::rgba(0.0, 0.0, 0.0, 0.25).to_hsla(),
+        color: DtkColor::rgba(0.0, 0.0, 0.0, FLOATING_SHADOW_ALPHA).to_hsla(),
         offset: point(px(0.), px(floating_shadow_offset_y_for(mode) as f32)),
         blur_radius: px(floating_shadow_radius_for(mode) as f32),
         spread_radius: px(0.),
@@ -142,12 +162,19 @@ pub fn message_action_height_for(mode: SizeMode) -> f64 {
 }
 /// 布局边距（QHBoxLayout default contentsMargins = 8）。
 pub const MESSAGE_PADDING: f64 = 8.0;
-/// 布局间距（动画关闭时 QHBoxLayout default spacing = 5）。
+/// 布局间距（DFloatingMessage 的 QHBoxLayout spacing = 5，T51 探针实测：
+/// 图标 30@8 → 文本 @43、文本宽 304 → 按钮 @352、按钮 110 → 关闭钮 @467）。
 pub const MESSAGE_SPACING: f64 = 5.0;
-/// 动画开启时 icon 与 label 之间追加的 addSpacing(10)。
+/// 动画开启时 icon 与 label 之间追加的 addSpacing(10)（另外仍有一份布局
+/// spacing 5，故总间距见 [`message_icon_gap_for`]）。
 pub const MESSAGE_ANIMATED_SPACING: f64 = 10.0;
-/// CT_FloatingWidget 追加给内容的 radius 余量（18，oracle 实测）。
-pub const MESSAGE_EXTRA_TEXT_WIDTH: f64 = FLOATING_WINDOW_RADIUS;
+/// CT_FloatingWidget 追加给内容宽度的 radius 余量（18，oracle 实测）。
+///
+/// QBoxLayout 把它分给可伸展项：有动作按钮时给按钮，否则给文本
+/// （[`message_radius_extra_allocation`]）。
+pub const MESSAGE_RADIUS_EXTRA: f64 = FLOATING_WINDOW_RADIUS;
+/// 旧名（T21）：radius 余量总是加在文本上，T51 已按 Qt 实际归属修正。
+pub const MESSAGE_EXTRA_TEXT_WIDTH: f64 = MESSAGE_RADIUS_EXTRA;
 /// 消息文本字号：QLabel 默认字体（本机 12pt = 16px，oracle fmH=24）。
 pub const MESSAGE_FONT_SIZE: f64 = 16.0;
 /// 行高 = QFontMetrics::height（16px Source Han Sans SC = 24）。
@@ -165,10 +192,18 @@ pub const MESSAGE_BOTTOM_GAP_ANIMATED: f64 = 50.0;
 /// 滑入/滑出动画时长（ANIMATION_DURATION = 400）。
 pub const MESSAGE_ANIMATION_MS: u64 = 400;
 
-/// 消息布局间距：动画关闭 5，开启 10（QHBoxLayout spacing / addSpacing）。
-pub fn message_spacing_for(animated: bool) -> f64 {
+/// 通用布局间距（文本↔按钮↔关闭钮）：恒 5（动画开关不影响）。
+pub fn message_spacing_for(_animated: bool) -> f64 {
+    MESSAGE_SPACING
+}
+
+/// icon → 文本的间距：动画关闭 5；开启时 `addSpacing(10)` + 布局 spacing 5 = 15。
+///
+/// （QBoxLayout 在 spacer 与相邻项之间仍留 spacing；offscreen Fusion 的
+/// 默认 spacing 是 6 → 16，DTK 主题为 5 → 15，见 T51 探针 spacing.cpp。）
+pub fn message_icon_gap_for(animated: bool) -> f64 {
     if animated {
-        MESSAGE_ANIMATED_SPACING
+        MESSAGE_ANIMATED_SPACING + MESSAGE_SPACING
     } else {
         MESSAGE_SPACING
     }
@@ -192,28 +227,42 @@ pub fn message_height_for(mode: SizeMode, has_action: bool, has_close: bool) -> 
         + 2.0 * floating_shadow_margins_for(mode)
 }
 
-/// 消息控件宽度：icon + text + 18（radius 余量）+ 动作/关闭 + 间距
-/// + 2×8 padding + 2×shadow margins。
-pub fn message_width_for(
-    mode: SizeMode,
+/// radius 余量归属：有动作按钮 → `(label = 文本宽, Some(按钮宽+18))`；
+/// 否则 `(label = 文本宽+18, None)`（T51 探针真值）。
+pub fn message_radius_extra_allocation(
     text_width: f64,
     action_width: Option<f64>,
-    has_close: bool,
-    spacing: f64,
-) -> f64 {
-    let mut width = message_icon_size_for(mode) + text_width + MESSAGE_EXTRA_TEXT_WIDTH;
-    if let Some(action_width) = action_width {
-        width += spacing + action_width;
+) -> (f64, Option<f64>) {
+    match action_width {
+        Some(action_width) => (text_width, Some(action_width + MESSAGE_RADIUS_EXTRA)),
+        None => (text_width + MESSAGE_RADIUS_EXTRA, None),
     }
-    if has_close {
-        width += spacing + message_close_size_for(mode);
-    }
-    width + spacing + 2.0 * MESSAGE_PADDING + 2.0 * floating_shadow_margins_for(mode)
 }
 
-/// 自定义动作按钮宽度（DPushButton 文本 + 2×PM_ButtonMini 左右 padding 10）。
+/// 消息控件宽度：icon + icon_gap + label + [间距 + 动作] + [间距 + 关闭]
+/// + 2×8 padding + 2×shadow margins。
+///
+/// `label_width` 应是分配过 radius 余量后的文本宽度（[`message_radius_extra_allocation`]）。
+pub fn message_width_for(
+    mode: SizeMode,
+    label_width: f64,
+    action_width: Option<f64>,
+    has_close: bool,
+    icon_gap: f64,
+) -> f64 {
+    let mut width = message_icon_size_for(mode) + icon_gap + label_width;
+    if let Some(action_width) = action_width {
+        width += MESSAGE_SPACING + action_width;
+    }
+    if has_close {
+        width += MESSAGE_SPACING + message_close_size_for(mode);
+    }
+    width + 2.0 * MESSAGE_PADDING + 2.0 * floating_shadow_margins_for(mode)
+}
+
+/// 自定义动作按钮的 sizeHint 宽（DPushButton = 文本 advance + 2×14，T37 真值）。
 pub fn message_action_width_for(text_width: f64) -> f64 {
-    text_width + 2.0 * 10.0
+    text_width + 2.0 * 14.0
 }
 
 /// 内容容器宽 = 最宽消息 + 2×MARGIN。
@@ -608,6 +657,15 @@ impl RenderOnce for FloatingWidget {
 }
 
 /// `DDialogCloseButton`：32×32 的圆形关闭钮（`window-close_round` 图标）。
+///
+/// 真值 = `.reference/dtkgui/src/util/icons/icons/{light,dark}/window-close_round_30px.svg`
+/// （30px 画布，按 32px 图标尺寸 ×32/30）：
+/// - **light**：白圆 r=11.5 + 1px 黑 5% 描边（fill 白到 r≈11.7，外缘 r≈12.8），
+///   圈外另有 1px 阴影环（实测 241 on 248 → α≈.028，roi 1px）；
+/// - **dark**：黑 8% 圆 r=11（渐变圆外露约 0.5px）+ r=10.5 圆**竖向渐变**
+///   #7A7A7A→#626262 + 1px 白 3% 描边（外缘 123 → 底缘 99）；
+/// - **X = 填充路径**（30 画布内宽 6.7、约 1.05px 粗、圆头），light #536076 /
+///   dark #C0C6D4；32px 下实测墨迹 8×8、核心覆盖 0.94（混合值 93/187）。
 #[derive(gpui_kit::IntoElement)]
 struct MessageCloseButton {
     id: ElementId,
@@ -619,83 +677,121 @@ impl RenderOnce for MessageCloseButton {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let dark = cx.dtk_is_dark();
         let close_size = message_close_size_for(cx.dtk_theme().size_mode());
-        // window-close_round_30px.svg：30px 画布内 circle r=11.5（translate 4）、
-        // X 路径约 7px；按 32px 图标尺寸等比（圆 24、X 7.2），紧凑 20/32 同比缩。
-        let ratio = close_size / MESSAGE_CLOSE_SIZE;
-        let (fill, border, glyph, shadow) = if dark {
-            (
-                DtkColor::from_rgba8(0x6E, 0x6E, 0x6E, 255),
-                DtkColor::from_rgba8(255, 255, 255, 8),
-                DtkColor::from_rgba8(0xC0, 0xC6, 0xD4, 255),
-                DtkColor::rgba(0.0, 0.0, 0.0, 0.05),
-            )
+        // 32px 基准 → 紧凑 20 时整体 ×0.625。
+        let s = (close_size / MESSAGE_CLOSE_SIZE) as f32;
+        let glyph = if dark {
+            DtkColor::from_rgba8(0xC0, 0xC6, 0xD4, 255)
         } else {
-            (
-                DtkColor::from_rgba8(255, 255, 255, 255),
-                DtkColor::from_rgba8(0, 0, 0, 13),
-                DtkColor::from_rgba8(0x53, 0x60, 0x76, 255),
-                DtkColor::rgba(0.0, 0.0, 0.0, 0.05),
-            )
+            DtkColor::from_rgba8(0x53, 0x60, 0x76, 255)
         };
-        let circle = 24.0_f32 * ratio as f32;
-        let glyph_size = 7.2_f32 * ratio as f32;
         let state = self.state.clone();
         let message_id = self.message_id;
 
-        div()
+        // 绝对定位的居中圆片（relative 根内）。
+        let disc = |diameter: f32| {
+            let left = (close_size as f32 - diameter) / 2.0;
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(left))
+                .w(px(diameter))
+                .h(px(diameter))
+                .rounded_full()
+        };
+
+        let mut root = div()
             .id(self.id)
+            .relative()
             .w(px(close_size as f32))
             .h(px(close_size as f32))
-            .flex()
-            .items_center()
-            .justify_center()
             .cursor_pointer()
             .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 close_message(&state, message_id, cx);
-            })
-            .child(
-                div()
-                    .w(px(circle))
-                    .h(px(circle))
-                    .rounded_full()
-                    .bg(fill.to_hsla())
-                    .border_1()
-                    .border_color(border.to_hsla())
-                    .shadow(vec![BoxShadow {
-                        color: shadow.to_hsla(),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(3.),
-                        spread_radius: px(2.),
-                        inset: false,
-                    }])
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div().w(px(glyph_size)).h(px(glyph_size)).child(
-                            gpui_kit::canvas(
-                                move |_, _, _| (),
-                                move |bounds, _, window, _| {
-                                    let (x0, y0) = (bounds.origin.x, bounds.origin.y);
-                                    let (x1, y1) = (
-                                        bounds.origin.x + px(glyph_size),
-                                        bounds.origin.y + px(glyph_size),
-                                    );
-                                    let mut path = gpui_kit::PathBuilder::stroke(px(1.2));
-                                    path.move_to(gpui_kit::point(x0, y0));
-                                    path.line_to(gpui_kit::point(x1, y1));
-                                    path.move_to(gpui_kit::point(x1, y0));
-                                    path.line_to(gpui_kit::point(x0, y1));
-                                    if let Ok(path) = path.build() {
-                                        window.paint_path(path, glyph.to_hsla());
-                                    }
-                                },
-                            )
-                            .w(px(glyph_size))
-                            .h(px(glyph_size)),
+            });
+
+        if dark {
+            // 黑 8% 底圆 r=11（SVG `<use fill=#000 opacity=.08>`）+ 外阴影。
+            root = root.child(
+                disc(23.5 * s)
+                    .bg(DtkColor::rgba(0.0, 0.0, 0.0, 0.08).to_hsla())
+                    .shadow(vec![close_shadow(dark, s)]),
+            );
+            // 渐变圆 r=10.5 + 1px 白 3% 描边（inside border 等价居中描边）。
+            root = root.child(
+                disc(22.4 * s)
+                    .bg(gpui_kit::linear_gradient(
+                        180.0,
+                        gpui_kit::linear_color_stop(
+                            DtkColor::from_rgba8(0x7A, 0x7A, 0x7A, 255).to_hsla(),
+                            0.0,
                         ),
-                    ),
+                        gpui_kit::linear_color_stop(
+                            DtkColor::from_rgba8(0x62, 0x62, 0x62, 255).to_hsla(),
+                            0.95653,
+                        ),
+                    ))
+                    .border_1()
+                    .border_color(DtkColor::rgba(1.0, 1.0, 1.0, 0.03).to_hsla()),
+            );
+        } else {
+            // 白圆 r=11.5 + 1px 黑 5% 描边；div 25.6 = 外缘 2×12.8。
+            root = root.child(
+                disc(25.6 * s)
+                    .bg(DtkColor::from_rgba8(255, 255, 255, 255).to_hsla())
+                    .border_1()
+                    .border_color(DtkColor::rgba(0.0, 0.0, 0.0, 0.05).to_hsla())
+                    .shadow(vec![close_shadow(dark, s)]),
+            );
+        }
+
+        // X：两段圆头 45° 线（32 基准坐标系，中心线 12.96..19.04、粗 1.05）。
+        let glyph_color = glyph.to_hsla();
+        root.child(
+            gpui_kit::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let sc = f32::from(bounds.size.width) / 32.0;
+                    let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                    let w = 1.05 * sc;
+                    let (a, b) = (12.96 * sc, 19.04 * sc);
+                    let mut path = gpui_kit::PathBuilder::stroke(px(w)).with_style(
+                        gpui_kit::PathStyle::Stroke(gpui_kit::StrokeOptions {
+                            line_width: w,
+                            line_cap: gpui_kit::LineCap::Round,
+                            line_join: gpui_kit::LineJoin::Round,
+                            ..Default::default()
+                        }),
+                    );
+                    path.move_to(point(px(x0 + a), px(y0 + a)));
+                    path.line_to(point(px(x0 + b), px(y0 + b)));
+                    path.move_to(point(px(x0 + b), px(y0 + a)));
+                    path.line_to(point(px(x0 + a), px(y0 + b)));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, glyph_color);
+                    }
+                },
             )
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .w(px(close_size as f32))
+            .h(px(close_size as f32)),
+        )
+    }
+}
+
+/// `window-close_round` 的圆外阴影：SVG 里是 dilate 1 / dy 4 / σ3 / α5%，
+/// 但 composite-out + 32px 裁切后可见的只有圆外约 1px 的环（实测 241 on 248，
+/// 环外 1px 即回到底色）。gpui BoxShadow 直接画，用 `blur .7 / spread .7 / α.05`
+/// （dark `.7 / .3`）逼近：环峰 238–242、外扩 1px（v1 的 blur1.8/spread1 会外扩 4px）。
+fn close_shadow(dark: bool, scale: f32) -> BoxShadow {
+    let (blur, spread) = if dark { (0.7, 0.3) } else { (0.7, 0.7) };
+    BoxShadow {
+        color: DtkColor::rgba(0.0, 0.0, 0.0, 0.05).to_hsla(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(blur * scale),
+        spread_radius: px(spread * scale),
+        inset: false,
     }
 }
 
@@ -706,9 +802,12 @@ struct MessageCard {
     spec: MessageSpec,
     width: f64,
     height: f64,
-    text_width: f64,
+    /// 文本盒宽（已含 radius 余量的归属结果）。
+    label_width: f64,
+    /// 动作按钮总宽（已含 radius 余量）；None = 没有动作按钮。
     action_width: Option<f64>,
-    spacing: f64,
+    /// icon → 文本间距（动画关闭 5 / 开启 15）。
+    icon_gap: f64,
     animated: bool,
     state: Entity<MessageManagerState>,
 }
@@ -722,14 +821,14 @@ impl MessageCard {
         mode: SizeMode,
         window: &mut Window,
     ) -> Self {
-        let spacing = message_spacing_for(animated);
+        let icon_gap = message_icon_gap_for(animated);
         let text_width = measure_text_width(
             window,
             &spec.message,
             MESSAGE_FONT_FAMILY,
             MESSAGE_FONT_SIZE,
         );
-        let action_width = spec.action.as_ref().map(|label| {
+        let action_size_hint = spec.action.as_ref().map(|label| {
             message_action_width_for(measure_text_width(
                 window,
                 label,
@@ -737,17 +836,19 @@ impl MessageCard {
                 MESSAGE_FONT_SIZE,
             ))
         });
+        let (label_width, action_width) =
+            message_radius_extra_allocation(text_width, action_size_hint);
         let has_close = spec.message_type == MessageType::Resident;
-        let width = message_width_for(mode, text_width, action_width, has_close, spacing);
+        let width = message_width_for(mode, label_width, action_width, has_close, icon_gap);
         let height = message_height_for(mode, action_width.is_some(), has_close);
         Self {
             id,
             spec,
             width,
             height,
-            text_width,
+            label_width,
             action_width,
-            spacing,
+            icon_gap,
             animated,
             state,
         }
@@ -757,9 +858,9 @@ impl MessageCard {
 impl RenderOnce for MessageCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
-        let dark = cx.dtk_is_dark();
         let mode = cx.dtk_theme().size_mode();
-        let gap = px(self.spacing as f32);
+        let gap = px(MESSAGE_SPACING as f32);
+        let icon_gap = px(self.icon_gap as f32);
         let has_close = self.spec.message_type == MessageType::Resident;
         let icon_size = message_icon_size_for(mode);
 
@@ -773,8 +874,9 @@ impl RenderOnce for MessageCard {
         }
 
         let label = div()
-            .w(px((self.text_width + MESSAGE_EXTRA_TEXT_WIDTH) as f32))
+            .w(px(self.label_width as f32))
             .h_full()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .text_size(px(MESSAGE_FONT_SIZE as f32))
@@ -789,19 +891,24 @@ impl RenderOnce for MessageCard {
             .h_full()
             .w_full()
             .child(icon_box)
-            .child(div().w(gap))
+            .child(div().w(icon_gap))
             .child(label);
         if let Some(action) = &self.spec.action {
-            body = body.child(div().w(gap)).child(
-                PushButton::new(
-                    child_id(
-                        &ElementId::Name("message-action".into()),
-                        format!("action-{}", self.id),
+            if let Some(action_width) = self.action_width {
+                body = body.child(div().w(gap)).child(
+                    div().w(px(action_width as f32)).flex().child(
+                        PushButton::new(
+                            child_id(
+                                &ElementId::Name("message-action".into()),
+                                format!("action-{}", self.id),
+                            ),
+                            action.clone(),
+                        )
+                        .font_size(MESSAGE_FONT_SIZE)
+                        .stretch(),
                     ),
-                    action.clone(),
-                )
-                .font_size(MESSAGE_FONT_SIZE),
-            );
+                );
+            }
         }
         if has_close {
             body = body.child(div().w(gap)).child(MessageCloseButton {
@@ -832,7 +939,6 @@ impl RenderOnce for MessageCard {
         if self.animated {
             card = card.border(floating_border_color(&p));
         }
-        let _ = dark;
         card
     }
 }
@@ -975,18 +1081,34 @@ mod tests {
 
     #[test]
     fn message_width_matches_oracle_transient() {
-        // oracle：标签 120 → 消息 201（120 + 81）。
-        assert_eq!(message_width_for(SizeMode::Normal, 120.0, None, false, 5.0), 201.0);
-        // 动画模式间距 10：icon/label 间 +5。
-        assert_eq!(message_width_for(SizeMode::Normal, 120.0, None, false, 10.0), 206.0);
+        // T51 探针：临时消息 label = 文本 160 + 18（radius 余量给文本）→ 241 宽。
+        let (label, action) = message_radius_extra_allocation(160.0, None);
+        assert_eq!((label, action), (178.0, None));
+        assert_eq!(message_width_for(SizeMode::Normal, label, action, false, 5.0), 241.0);
+        // 动画开启：icon/label 间距 10(AddSpacing)+5(布局 spacing) = 15 → +10。
+        assert_eq!(message_width_for(SizeMode::Normal, label, action, false, 15.0), 251.0);
     }
 
     #[test]
     fn message_width_matches_oracle_resident() {
-        // oracle（:0）：标签 304 + 按钮 92 + 123 = 519。
+        // T51 探针：标签 304 + 按钮 sizeHint 92（+18 radius 余量 = 110）+ 关闭 32
+        // → 6+8+30+5+304+5+110+5+32+8+6 = 519。
+        let (label, action) = message_radius_extra_allocation(304.0, Some(92.0));
+        assert_eq!((label, action), (304.0, Some(110.0)));
         assert_eq!(
-            message_width_for(SizeMode::Normal, 304.0, Some(92.0), true, 5.0),
+            message_width_for(SizeMode::Normal, label, action, true, 5.0),
             519.0
+        );
+    }
+
+    #[test]
+    fn message_radius_extra_goes_to_action_else_text() {
+        // 无按钮：18 全给文本。
+        assert_eq!(message_radius_extra_allocation(120.0, None), (138.0, None));
+        // 有按钮：18 全给按钮，文本保持 sizeHint。
+        assert_eq!(
+            message_radius_extra_allocation(304.0, Some(92.0)),
+            (304.0, Some(110.0))
         );
     }
 
@@ -1010,17 +1132,29 @@ mod tests {
         assert_eq!(message_height_for(SizeMode::Compact, false, false), 46.0);
         // 常驻：max(24 line, 24 action, 20 close)=24 + 16 + 6 = 46
         assert_eq!(message_height_for(SizeMode::Compact, true, true), 46.0);
-        // 宽度：icon 20 + text + 18 + close 20 + gap 5 + padding 16 + margins 6
+        // 宽度：icon 20 + 5 + (文本 120+18) + 5 + close 20 + 16 + 6
+        let (label, action) = message_radius_extra_allocation(120.0, None);
         assert_eq!(
-            message_width_for(SizeMode::Compact, 120.0, None, true, 5.0),
-            20.0 + 120.0 + 18.0 + 5.0 + 20.0 + 5.0 + 16.0 + 6.0
+            message_width_for(SizeMode::Compact, label, action, true, 5.0),
+            20.0 + 5.0 + 138.0 + 5.0 + 20.0 + 16.0 + 6.0
         );
     }
 
     #[test]
     fn message_spacing_switch() {
+        // 布局间距恒 5；动画只在 icon→label 之间追加 addSpacing(10)。
         assert_eq!(message_spacing_for(false), 5.0);
-        assert_eq!(message_spacing_for(true), 10.0);
+        assert_eq!(message_spacing_for(true), 5.0);
+        assert_eq!(message_icon_gap_for(false), 5.0);
+        assert_eq!(message_icon_gap_for(true), 15.0);
+    }
+
+    #[test]
+    fn floating_shadow_alpha_is_calibrated() {
+        // T51：Qt 可见环峰值 α≈4/255；旧 α0.25 重 7 倍。
+        assert!(FLOATING_SHADOW_ALPHA > 0.02 && FLOATING_SHADOW_ALPHA < 0.05);
+        let s = floating_box_shadow(SizeMode::Normal);
+        assert!((s.color.a - FLOATING_SHADOW_ALPHA as f32).abs() < 1e-6);
     }
 
     #[test]
@@ -1084,6 +1218,7 @@ mod tests {
 
     #[test]
     fn action_width_includes_button_padding() {
-        assert_eq!(message_action_width_for(64.0), 84.0);
+        // DPushButton sizeHint = advance + 2×14（T37 t37_metrics：四字 64 → 92）。
+        assert_eq!(message_action_width_for(64.0), 92.0);
     }
 }
