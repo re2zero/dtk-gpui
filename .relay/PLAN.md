@@ -18,7 +18,7 @@
 ## 里程碑
 
 - [x] M0 骨架与主题管线 —— 验收：cargo check --workspace 通过；gallery 壳可运行、浅/深色切换生效；首页截图与 Qt collections 对照通过
-- [ ] M1 图标子系统（DCI + 三级查找链） —— 验收：DCI 解析单测对照 dtkcore 行为通过；Icon::from_theme 渲染系统 bloom 图标（含亮暗两态）；gallery 图标矩阵页截图对照
+- [x] M1 图标子系统（DCI + 三级查找链） —— 验收：DCI 解析单测对照 dtkcore 行为通过；Icon::from_theme 渲染系统 bloom 图标（含亮暗两态）；gallery 图标矩阵页截图对照
 - [ ] M2 P0 基础控件（约 20 个） —— 验收：gallery Button/Edit/Slider/Spinner/ProgressBar 页截图对照通过
 - [ ] M3 列表与视图 —— 验收：gallery ListView/ScrollBar/Widget 页截图对照通过
 - [ ] M4 反馈与特效 —— 验收：gallery ToolTip/Dialog/Window 页对照通过

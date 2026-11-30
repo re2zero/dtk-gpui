@@ -2,9 +2,9 @@
 
 - 状态：active · 阶段：execute
 - 当前里程碑：M1
-- 任务进度：8/29 done（27%）
+- 任务进度：9/29 done（31%）
 - 门禁：proposal approved · plan approved
-- 心跳：45m 前 · 渲染：2026-11-28 22:36:38
+- 心跳：59m 前 · 渲染：2026-11-28 22:50:42
 
 ## 任务
 
@@ -18,7 +18,7 @@
 | T6 | icons：DCI 包内布局与匹配——/<size>/<mode.theme>/<scale>/ 树、层名属性链(prior/alpha8/Np/palette 8段)、matchIcon 权重 mode+2 theme+1、theme 不跨亮暗回退、HiDPI ceil(dpr) 层选择 | done | M1 | - | 1 | none |
 | T7 | icons：渲染管线——webp 解码(含动图逐帧)、alpha8 灰度、DDciIconPalette 4 角色着色、adjustColor 层微调、系统 .dci 渲染像素冒烟测试 | done | M1 | - | 1 | none |
 | T8 | icons：三级查找链+Icon::from_theme——dsg 用户级→系统级→built-in 兜底→XDG bloom SVG 兜底、XDG SVG ColorScheme 注入、结果全局缓存、亮暗主题联动 | done | M1 | - | 1 | none |
-| T9 | gallery：图标矩阵页（系统图标陈列+亮暗对比+DCI palette 着色演示） | todo | M1 | - | 0 | none |
+| T9 | gallery：图标矩阵页（系统图标陈列+亮暗对比+DCI palette 着色演示） | done | M1 | - | 1 | none |
 | T10 | widgets：按钮族——DPushButton/DSuggestButton/DWarningButton/DIconButton(hover 放大动画)/DToolButton/DButtonBox(滑块动画)/DFloatingButton/DCommandLinkButton；generatedBrush 等价 hover/press 特征色 | todo | M2 | - | 0 | none |
 | T11 | widgets：输入族——DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit(编辑态)/DFileChooserEdit/DSpinBox/DTextEdit | todo | M2 | - | 0 | none |
 | T12 | widgets：选择器族——DSwitchButton(轨道24x20/30x24)/DCheckBox/DRadioButton/DSlider(横竖+刻度) | todo | M2 | - | 0 | none |

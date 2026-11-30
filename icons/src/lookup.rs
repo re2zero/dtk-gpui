@@ -314,7 +314,7 @@ pub fn composite_layers(
 // ---------- DtkIcon 元素 ----------
 
 /// DTK 系统图标元素（`DDciIcon::fromTheme` + XDG 兜底的 GPUI 版本）。
-#[derive(Clone)]
+#[derive(Clone, gpui_kit::IntoElement)]
 pub struct DtkIcon {
     name: SharedString,
     size: Pixels,
@@ -401,11 +401,19 @@ impl RenderOnce for DtkIcon {
                     .into_any_element()
             }
             ResolvedIcon::Svg { bytes, .. } => {
-                let mut el = svg().data(&bytes[..]).w(self.size).h(self.size);
-                if let Some(c) = self.color {
-                    el = el.text_color(c);
+                // DTK 语义：XDG SVG 经 ColorScheme 注入换色（Text/Highlight）后栅格化
+                let pal = theme::ActiveDtkTheme::dtk_palette(cx);
+                let (t, h) = (pal.text(), pal.highlight());
+                let scheme = Some((&t, &h));
+                let target = ((f64::from(self.size)) * dpr).round() as u32;
+                match crate::render::rasterize_svg(&bytes, scheme, target.max(1)) {
+                    Some(frame) => img(Arc::new(gpui_kit::RenderImage::new(vec![frame])))
+                        .w(self.size)
+                        .h(self.size)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => empty(),
                 }
-                el.into_any_element()
             }
             ResolvedIcon::Png { bytes, .. } => {
                 let Ok(frame) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))

@@ -175,6 +175,62 @@ pub fn paint_layer(
     Ok(frames)
 }
 
+/// XDG SVG 栅格化（usvg + resvg，与 gpui-pre 同版本 0.46）。
+///
+/// 复刻 `xdgiconproxyengine` 的 ColorScheme 注入：把 `.ColorScheme-*` 类的
+/// 颜色替换为 DTK 调色板色（Text→windowText、Highlight→highlight），
+/// 之后由 usvg 解析 CSS `fill:currentColor`。
+pub fn rasterize_svg(
+    bytes: &[u8],
+    scheme: Option<(&DtkColor, &DtkColor)>,
+    target_px: u32,
+) -> Option<image::Frame> {
+    let mut opt = usvg::Options::default();
+    if let Some((text, highlight)) = scheme {
+        opt.style_sheet = Some(format!(
+            ".ColorScheme-Text{{color:{}}}.ColorScheme-NeutralText{{color:{}}}.ColorScheme-Highlight{{color:{}}}.ColorScheme-HighlightedText{{color:{}}}",
+            hex_css(text),
+            hex_css(text),
+            hex_css(highlight),
+            hex_css(highlight),
+        ));
+    }
+    let tree = usvg::Tree::from_data(bytes, &opt).ok()?;
+    let size = tree.size();
+    let max_dim = size.width().max(size.height()).max(1.0);
+    let s = target_px as f32 / max_dim;
+    let (w, h) = ((size.width() * s).round().max(1.0) as u32, (size.height() * s).round().max(1.0) as u32);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(s, s),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia：premultiplied RGBA → straight RGBA
+    let mut img = image::RgbaImage::new(w, h);
+    for (dst, src) in img.pixels_mut().zip(pixmap.data().chunks_exact(4)) {
+        let a = src[3] as u32;
+        let un = |v: u8| -> u8 {
+            if a == 0 {
+                0
+            } else {
+                (((v as u32) * 255 + a / 2) / a).min(255) as u8
+            }
+        };
+        *dst = image::Rgba([un(src[0]), un(src[1]), un(src[2]), src[3]]);
+    }
+    Some(image::Frame::new(img))
+}
+
+fn hex_css(c: &DtkColor) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.b.clamp(0.0, 1.0) * 255.0).round() as u8
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +317,24 @@ mod tests {
             assert_eq!(*r, 255);
             assert_eq!(*g, 0);
             assert_eq!(*b, 0);
+        }
+    }
+
+    #[test]
+    fn rasterize_real_xdg_svg() {
+        let bytes = std::fs::read("/usr/share/icons/bloom/actions/16/search.svg")
+            .expect("bloom XDG search.svg 应存在");
+        let black = DtkColor::rgb(0.0, 0.0, 0.0);
+        let blue = DtkColor::rgb(0.0, 0.51, 1.0);
+        match rasterize_svg(&bytes, Some((&black, &blue)), 32) {
+            Some(frame) => {
+                let (w, h) = frame.buffer().dimensions();
+                assert!(w > 0 && h > 0);
+                let visible = frame.buffer().pixels().filter(|p| p.0[3] > 0).count();
+                assert!(visible > 50, "search 放大镜应有大量可见像素，实际 {visible}");
+                println!("rasterized {w}x{h}, visible={visible}");
+            }
+            None => panic!("rasterize_svg 失败（usvg 解析错误？）"),
         }
     }
 

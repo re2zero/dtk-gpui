@@ -9,3 +9,5 @@ description = "DCI icon container parsing, DTK icon lookup chain, Icon::from_the
 gpui-kit.workspace = true
 image.workspace = true
 theme = { path = "../theme" }
+usvg = { version = "0.46", default-features = false }
+resvg = { version = "0.46", default-features = false }

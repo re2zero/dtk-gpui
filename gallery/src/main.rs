@@ -14,10 +14,13 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::TitleBar;
 use gpui_kit::prelude::*;
+use std::sync::Arc;
+use image::Frame as ImageFrame;
 use gpui_kit::{
     px, size, Bounds, Context, IntoElement, Render, SharedString, TitlebarOptions, Window,
     WindowBounds, WindowOptions,
 };
+use icons::{DciIconPalette, DtkIcon, DtkIconState};
 use theme::{ActiveDtkTheme, ColorType, DtkTheme};
 
 /// 与 Qt collections 侧边栏一致的 16 页。
@@ -25,6 +28,9 @@ const PAGES: [&str; 16] = [
     "Button", "Edit", "Slider", "Menu", "ListView", "Window", "ToolTip", "Spinner", "Dialog",
     "ProgressBar", "Layout", "ScrollBar", "RubberBand", "Widget", "LCDNumber", "ImageViewer",
 ];
+
+/// gallery 额外页：系统图标陈列（不属于 Qt collections 的 16 页回归范围）。
+const EXTRA_PAGES: [&str; 1] = ["Icons"];
 
 const WIN_TITLE: &str = "dtk-gpui gallery";
 
@@ -43,7 +49,12 @@ fn main() {
     }
     let color_type = if dark { ColorType::Dark } else { ColorType::Light };
     let selected = page
-        .and_then(|p| PAGES.iter().position(|n| n.eq_ignore_ascii_case(&p)))
+        .and_then(|p| {
+            PAGES
+                .iter()
+                .chain(EXTRA_PAGES.iter())
+                .position(|n| n.eq_ignore_ascii_case(&p))
+        })
         .unwrap_or(0);
 
     gpui_kit::application()
@@ -51,6 +62,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             DtkTheme::init(cx, color_type);
+            DtkIconState::init(cx);
 
             let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -137,6 +149,290 @@ struct Gallery {
     handle: gpui_kit::WeakEntity<Self>,
 }
 
+/// Qt collections 对应页的占位（控件本体 T10+ 接入）。
+fn build_placeholder_page(sel: usize, p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::Styled;
+    gpui_kit::div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .p(px(16.))
+        .child(
+            gpui_kit::div()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child(format!("{}（占位页）", PAGES[sel])),
+        )
+        .child(
+            gpui_kit::div()
+                .text_size(px(13.))
+                .text_color(p.text_tips().to_hsla())
+                .child("该页真实控件由 widgets crate 逐族接入（T10+）；当前为路由占位。"),
+        )
+        .into_any_element()
+}
+
+/// 从系统图标目录取样：DCI 取前若干个，XDG SVG 取前若干个。
+fn system_icon_samples() -> (Vec<String>, Vec<String>) {
+    let dci: Vec<String> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let n = e.file_name().into_string().ok()?;
+                    n.strip_suffix(".dci").map(str::to_owned)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let svg: Vec<String> = ["actions", "apps", "devices"]
+        .iter()
+        .flat_map(|ctx| {
+            std::fs::read_dir(format!("/usr/share/icons/bloom/{ctx}"))
+                .map(|rd| {
+                    rd.filter_map(|e| e.ok())
+                        .filter_map(|e| e.file_name().into_string().ok())
+                        .filter_map(|n| n.parse::<u32>().ok().map(|_| format!("{ctx}/")))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    let mut dci = dci;
+    dci.sort();
+    let mut dci: Vec<String> = dci
+        .into_iter()
+        .filter(|n| n.len() < 40)
+        .take(12)
+        .collect();
+    if dci.is_empty() {
+        dci.push("App".into());
+    }
+    // SVG 名单：优先经典动作图标，缺则扫描
+    let mut svg_names: Vec<String> = vec![
+        "search".into(),
+        "media-eject-symbolic".into(),
+        "view-list-icons".into(),
+    ];
+    for ctx in ["actions", "apps", "devices", "places", "status", "mimetypes"] {
+        let dir = format!("/usr/share/icons/bloom/{ctx}");
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for size_dir in rd.filter_map(|e| e.ok()).map(|e| e.path()) {
+                if let Ok(files) = std::fs::read_dir(&size_dir) {
+                    for f in files.filter_map(|e| e.ok()) {
+                        if let Some(n) = f.file_name().into_string().ok() {
+                            if let Some(base) = n.strip_suffix(".svg") {
+                                if !svg_names.iter().any(|x| x == base) && base.len() < 40 {
+                                    svg_names.push(base.to_string());
+                                }
+                            }
+                        }
+                        if svg_names.len() >= 15 {
+                            break;
+                        }
+                    }
+                }
+                if svg_names.len() >= 15 {
+                    break;
+                }
+            }
+        }
+        if svg_names.len() >= 15 {
+            break;
+        }
+    }
+    svg_names.truncate(15);
+    let _ = svg;
+    (dci, svg_names)
+}
+
+/// 图标矩阵页：DCI / XDG SVG / DCI palette 着色三组陈列。
+fn build_icons_page(p: &theme::Palette) -> gpui_kit::AnyElement {
+    use gpui_kit::Styled;
+    let (dci_names, svg_names) = system_icon_samples();
+
+    let cell = |name: String, icon: gpui_kit::AnyElement, p: &theme::Palette| {
+        gpui_kit::div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .w(px(96.))
+            .p(px(8.))
+            .rounded(px(6.))
+            .hover(|s| s.bg(p.item_background().to_hsla()))
+            .child(icon)
+            .child(
+                gpui_kit::div()
+                    .text_size(px(9.))
+                    .text_color(p.text_tips().to_hsla())
+                    .max_w(px(88.))
+                    .truncate()
+                    .child(name),
+            )
+    };
+
+    let dci_row = dci_names
+        .into_iter()
+        .map(|n| {
+            let icon = DtkIcon::from_theme(n.clone())
+                .size(px(32.))
+                .into_any_element();
+            cell(n, icon, p)
+        })
+        .collect::<Vec<_>>();
+
+    let svg_row = svg_names
+        .into_iter()
+        .map(|n| {
+            let icon = DtkIcon::from_theme(n.clone())
+                .size(px(24.))
+                .color(p.text().to_hsla())
+                .into_any_element();
+            cell(n, icon, p)
+        })
+        .collect::<Vec<_>>();
+
+    // palette 着色演示：系统 bloom 图标的图层均无 palette 绑定（实测 0/1756），
+    // 着色填充是 DTK 内置图标的机制——这里克隆真实图层并强制绑定 Foreground
+    // 走 paint_layer 管线展示两种角色色。
+    fn first_dci_name() -> String {
+        std::fs::read_dir("/usr/share/dsg/icons/bloom")
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let n = e.file_name().into_string().ok()?;
+                        n.strip_suffix(".dci").map(str::to_owned)
+                    })
+                    .min()
+                    .unwrap_or_else(|| "App".into())
+            })
+            .unwrap_or_else(|_| "App".into())
+    }
+
+    let demo_row = palette_demo_cells(p, &first_dci_name(), &|n, el, p| {
+        cell(n, el, p).into_any_element()
+    });
+
+    gpui_kit::div()
+        .id("icons-page")
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .p(px(16.))
+        .overflow_y_scroll()
+        .child(
+            gpui_kit::div()
+                .text_size(px(20.))
+                .text_color(p.text_title().to_hsla())
+                .child("Icons"),
+        )
+        .child(
+            gpui_kit::div()
+                .text_size(px(13.))
+                .text_color(p.text_tips().to_hsla())
+                .child("系统图标：DCI（dsg/bloom）+ XDG SVG 兜底 + DCI palette 着色。"),
+        )
+        .child(section("DCI（dsg icons）", dci_row, p))
+        .child(section("XDG SVG（/usr/share/icons/bloom）", svg_row, p))
+        .child(section(
+            "DCI palette 着色（克隆真实图层，强制绑定 Foreground）",
+            demo_row,
+            p,
+        ))
+        .into_any_element()
+}
+
+/// 着色演示：克隆一个真实 DCI 图层，绑定 Foreground 角色，两种角色色填充。
+fn palette_demo_cells(
+    p: &theme::Palette,
+    dci_name: &str,
+    cell: &dyn Fn(String, gpui_kit::AnyElement, &theme::Palette) -> gpui_kit::AnyElement,
+) -> Vec<gpui_kit::AnyElement> {
+    use icons::layout::{IconSet, PaletteRole};
+    use icons::render::{paint_layer, DciIconPalette};
+    use icons::{dci::DciFile, lookup::find_dci_icon_file};
+
+    let Some(path) = find_dci_icon_file(dci_name, "bloom") else {
+        return vec![];
+    };
+    let Ok(dci) = DciFile::from_file(&path) else {
+        return vec![];
+    };
+    let set = IconSet::from_dci(&dci);
+    let Some(layer) = set
+        .nodes
+        .first()
+        .and_then(|n| n.entries.first())
+        .and_then(|e| e.scalable_layers.first())
+        .and_then(|s| s.layers.values().next().cloned())
+    else {
+        return vec![];
+    };
+
+    let variants: Vec<(&str, theme::DtkColor)> = vec![
+        ("Highlight", p.highlight()),
+        ("TextWarning", p.text_warning()),
+    ];
+    variants
+        .into_iter()
+        .filter_map(|(label, color)| {
+            let mut l = layer.clone();
+            l.role = PaletteRole::Foreground;
+            l.hue = 0;
+            l.saturation = 0;
+            l.lightness = 0;
+            l.red = 0;
+            l.green = 0;
+            l.blue = 0;
+            l.alpha = 0;
+            let frames = paint_layer(
+                &l,
+                Some(&DciIconPalette {
+                    foreground: Some(color),
+                    ..Default::default()
+                }),
+                1.0,
+            )
+            .ok()?;
+            let frame = frames.into_iter().next()?;
+            let el = gpui_kit::img(Arc::new(gpui_kit::RenderImage::new(vec![ImageFrame::new(frame.image)])))
+                .w(px(32.))
+                .h(px(32.))
+                .object_fit(gpui_kit::ObjectFit::Contain)
+                .into_any_element();
+            Some(cell(label.to_string(), el, p))
+        })
+        .collect()
+}
+
+fn section<T: IntoElement>(
+    title: &str,
+    cells: Vec<T>,
+    p: &theme::Palette,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::Styled;
+    gpui_kit::div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            gpui_kit::div()
+                .text_size(px(14.))
+                .text_color(p.text().to_hsla())
+                .child(title.to_string()),
+        )
+        .child(
+            gpui_kit::div()
+                .flex()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(cells),
+        )
+        .into_any_element()
+}
+
 impl Gallery {
     fn new(selected: usize, cx: &mut Context<Self>) -> Self {
         Self {
@@ -196,7 +492,12 @@ impl Render for Gallery {
             .flex_shrink_0()
             .py(px(6.))
             .bg(p.window().to_hsla())
-            .children(PAGES.iter().enumerate().map(|(i, name)| {
+            .children(
+                PAGES
+                    .iter()
+                    .chain(EXTRA_PAGES.iter())
+                    .enumerate()
+                    .map(|(i, name)| {
                 let is_sel = i == sel;
                 let name = *name;
                 let h = nav_handle.clone();
@@ -229,27 +530,15 @@ impl Render for Gallery {
                         });
                     })
                     .child(name)
-            }));
+            }),
+        );
 
-        // 内容区：页面标题 + 描述列（Qt collections 左列描述的占位）
-        let content = gpui_kit::div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .p(px(16.))
-            .child(
-                gpui_kit::div()
-                    .text_size(px(20.))
-                    .text_color(p.text_title().to_hsla())
-                    .child(format!("{}（占位页）", PAGES[sel])),
-            )
-            .child(
-                gpui_kit::div()
-                    .text_size(px(13.))
-                    .text_color(p.text_tips().to_hsla())
-                    .child("该页真实控件由 widgets crate 逐族接入（T10+）；当前为路由占位。"),
-            );
+        // 内容区
+        let content = if sel < PAGES.len() {
+            build_placeholder_page(sel, &p)
+        } else {
+            build_icons_page(&p)
+        };
 
         gpui_kit::div()
             .flex()

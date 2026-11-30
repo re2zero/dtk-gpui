@@ -2,7 +2,7 @@
   "version": 2,
   "project": "dtk-gpui",
   "created": "2026-11-28T21:45:08+08:00",
-  "updated": "2026-11-28T22:36:38+08:00",
+  "updated": "2026-11-28T22:50:42+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -25,7 +25,7 @@
       "id": "M1",
       "title": "图标子系统（DCI + 三级查找链）",
       "acceptance": "DCI 解析单测对照 dtkcore 行为通过；Icon::from_theme 渲染系统 bloom 图标（含亮暗两态）；gallery 图标矩阵页截图对照",
-      "status": "active"
+      "status": "done"
     },
     {
       "id": "M2",
@@ -318,7 +318,7 @@
       "id": "T9",
       "title": "gallery：图标矩阵页（系统图标陈列+亮暗对比+DCI palette 着色演示）",
       "milestone": "M1",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T8",
         "T4"
@@ -337,12 +337,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": "(unused)]`) on by default\n\nwarning: `gallery` (bin \"gallery\") generated 1 warning (run `cargo fix --bin \"gallery\" -p gallery` to apply 1 suggestion)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running `target/debug/gallery --page icons --screenshot /tmp/g-icons.png`\nlibEGL warning: egl: failed to create dri2 screen\nlibEGL warning: egl: failed to create dri2 screen\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-28T22:36:38+08:00"
     },
     {
       "id": "T10",
