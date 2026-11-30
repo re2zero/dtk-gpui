@@ -1,5 +1,8 @@
-/target
 /.reference
-/.relay/work/
-/.relay/chain.log
+regression-report.md
+.relay/
 /.relay/chain.lock
+/.relay/chain.log
+/.relay/work/
+/target
+tools/
