@@ -2,9 +2,9 @@
 
 - 状态：active · 阶段：execute
 - 当前里程碑：M2
-- 任务进度：14/29 done（48%）
+- 任务进度：21/29 done（72%）
 - 门禁：proposal approved · plan approved
-- 心跳：57s 前 · 渲染：2026-11-29 00:00:36
+- 心跳：22m 前 · 渲染：2026-11-29 02:23:26
 
 ## 任务
 
@@ -23,14 +23,14 @@
 | T11 | widgets：输入族——DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit(编辑态)/DFileChooserEdit/DSpinBox/DTextEdit | done | M2 | - | 2 | none |
 | T12 | widgets：选择器族——DSwitchButton(轨道24x20/30x24)/DCheckBox/DRadioButton/DSlider(横竖+刻度) | done | M2 | - | 1 | none |
 | T13 | widgets：进度与加载——DProgressBar/DColoredProgressBar/DIndeterminateProgressBar/DSpinner(三尺寸) | done | M2 | - | 2 | none |
-| T14 | widgets：容器与基础对话框——DFrame/DHorizontalLine/DVerticalLine/DDialog(宽380/圆角4/按钮 Normal-Warning-Recommend)/DInputDialog | doing | M2 | runner-lane1-round1 | 0 | none |
+| T14 | widgets：容器与基础对话框——DFrame/DHorizontalLine/DVerticalLine/DDialog(宽380/圆角4/按钮 Normal-Warning-Recommend)/DInputDialog | done | M2 | - | 1 | none |
 | T15 | widgets：DStyledItemDelegate 等价（三背景型 ClipCorner/Rounded/NoBackground+margins）+DListView+DBounceAnimation 回弹动画 | done | M3 | - | 1 | none |
-| T16 | widgets：DBackgroundGroup/DGroupBox/DTreeView/DHeaderView | todo | M3 | - | 0 | none |
-| T17 | widgets：DScrollBar/DScrollArea DTK 定制样式 | todo | M3 | - | 0 | none |
-| T18 | widgets：DTabBar 基础（closable/movable/拖入反馈；跨窗拖拽 P2）+DImageViewer | todo | M3 | - | 0 | none |
-| T19 | widgets：DAlertControl——告警描边(DPalette TextWarning)+DTipLabel 浮层+定时消失动画，接入 DLineEdit/DSpinBox | todo | M4 | - | 0 | none |
-| T20 | widgets：DArrowRectangle(四向箭头/圆角/阴影)+DToolTip | todo | M4 | - | 0 | none |
-| T21 | widgets：DFloatingWidget/DFloatingMessage/DMessageManager(窗口顶部滑入) | todo | M4 | - | 0 | none |
+| T16 | widgets：DBackgroundGroup/DGroupBox/DTreeView/DHeaderView | done | M3 | - | 1 | none |
+| T17 | widgets：DScrollBar/DScrollArea DTK 定制样式 | done | M3 | - | 1 | none |
+| T18 | widgets：DTabBar 基础（closable/movable/拖入反馈；跨窗拖拽 P2）+DImageViewer | done | M3 | - | 1 | none |
+| T19 | widgets：DAlertControl——告警描边(DPalette TextWarning)+DTipLabel 浮层+定时消失动画，接入 DLineEdit/DSpinBox | done | M4 | - | 1 | none |
+| T20 | widgets：DArrowRectangle(四向箭头/圆角/阴影)+DToolTip | done | M4 | - | 1 | none |
+| T21 | widgets：DFloatingWidget/DFloatingMessage/DMessageManager(窗口顶部滑入) | done | M4 | - | 1 | none |
 | T22 | widgets：DDrawer/DDrawerGroup/DHeaderLine/DSwitchLineExpand | todo | M4 | - | 0 | none |
 | T23 | widgets：DWaterProgress(水波)/DCircleProgress(可点击圆环)/DTickEffect(擦除特效) | todo | M4 | - | 0 | none |
 | T24 | widgets：DCrumbEdit/DKeySequenceEdit(快捷键录制)/DIpv4LineEdit(四段) | todo | M4 | - | 0 | none |
@@ -42,7 +42,11 @@
 
 ## 最近轮次
 
-（尚无执行记录）
+| 轮 | 时间 | 任务 | 退出 | 耗时(s) |
+|----|------|------|------|---------|
+| 1 | 2026-11-29T00:16:32+08:00 | T14 | -9 | 1800.1 |
+| 1 | 2026-11-29T01:13:01+08:00 | T14 | 0 | 2666.3 |
+| 2 | 2026-11-29T01:51:51+08:00 | T20 | 0 | 2330.6 |
 
 ## 审计结论
 
@@ -50,6 +54,6 @@
 
 ## 会话
 
-- #3 `sess_16a2882a-f5b4-4339-8206-882d2097d08b` active 交接 -
-- #4 `sess_b1d7dc07-4a84-4141-b393-b03f5b8f9cca` skipped 交接 -
-- #5 `sess_82e078d2-f1b6-4167-9aad-d0876dbbce8e` done 交接 .relay/journal/HANDOFF-003.md
+- #9 `sess_82d7bfa6-dce8-49b3-9145-53aefc8c1b09` done 交接 .relay/journal/HANDOFF-008.md
+- #10 `sess_04c98d79-bbbf-4e17-be12-92785348abaa` done 交接 .relay/journal/HANDOFF-010.md
+- #11 `sess_ea204da0-0e26-4be1-af65-31fa1542697d` done 交接 .relay/journal/HANDOFF-011.md

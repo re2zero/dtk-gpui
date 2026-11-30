@@ -2,13 +2,13 @@
   "version": 1,
   "project": "dtk-gpui",
   "created": "2026-11-28T21:43:54+08:00",
-  "updated": "2026-11-29T00:28:36+08:00",
+  "updated": "2026-11-29T06:22:14+08:00",
   "status": "active",
   "strict_stop": true,
   "auto_relay": true,
   "auto_relay_delay": 2,
   "pending_auto_relay": false,
-  "current_milestone": "M2",
+  "current_milestone": "M5",
   "sessions": [
     {
       "n": 1,
@@ -54,30 +54,110 @@
       "n": 6,
       "session_id": "sess_32404fb4-04c4-42da-ba59-f1b371546fc7",
       "started": "2026-11-29T00:01:15+08:00",
-      "ended": null,
-      "handoff": null,
-      "status": "active"
+      "ended": "2026-11-29T00:34:39+08:00",
+      "handoff": ".relay/journal/HANDOFF-007.md",
+      "status": "done"
     },
     {
       "n": 7,
       "session_id": "sess_d1ed1d44-a320-4dfb-b35a-f778f9cc3f50",
       "started": "2026-11-29T00:16:59+08:00",
-      "ended": null,
-      "handoff": null,
-      "status": "active"
+      "ended": "2026-11-29T00:56:24+08:00",
+      "handoff": ".relay/journal/HANDOFF-008.md",
+      "status": "done"
     },
     {
       "n": 8,
       "session_id": "sess_a174a467-6d34-41e9-9fc1-821acdbf8d4b",
       "started": "2026-11-29T00:28:36+08:00",
+      "ended": "2026-11-29T01:12:24+08:00",
+      "handoff": ".relay/journal/HANDOFF-009.md",
+      "status": "done"
+    },
+    {
+      "n": 9,
+      "session_id": "sess_82d7bfa6-dce8-49b3-9145-53aefc8c1b09",
+      "started": "2026-11-29T00:31:33+08:00",
+      "ended": "2026-11-29T03:42:57+08:00",
+      "handoff": ".relay/journal/HANDOFF-008.md",
+      "status": "done"
+    },
+    {
+      "n": 10,
+      "session_id": "sess_04c98d79-bbbf-4e17-be12-92785348abaa",
+      "started": "2026-11-29T01:13:02+08:00",
+      "ended": "2026-11-29T01:52:00+08:00",
+      "handoff": ".relay/journal/HANDOFF-010.md",
+      "status": "done"
+    },
+    {
+      "n": 11,
+      "session_id": "sess_ea204da0-0e26-4be1-af65-31fa1542697d",
+      "started": "2026-11-29T01:51:52+08:00",
+      "ended": "2026-11-29T02:26:00+08:00",
+      "handoff": ".relay/journal/HANDOFF-011.md",
+      "status": "done"
+    },
+    {
+      "n": 12,
+      "session_id": "sess_bb3428f5-eaca-42bb-b371-05a3984ff8c5",
+      "started": "2026-11-29T02:24:57+08:00",
+      "ended": "2026-11-29T02:44:04+08:00",
+      "handoff": ".relay/journal/HANDOFF-012.md",
+      "status": "done"
+    },
+    {
+      "n": 13,
+      "session_id": "sess_7a966048-0a33-41b4-bc8f-b728b372ce24",
+      "started": "2026-11-29T02:44:18+08:00",
+      "ended": "2026-11-29T03:10:00+08:00",
+      "handoff": ".relay/journal/HANDOFF-013.md",
+      "status": "done"
+    },
+    {
+      "n": 14,
+      "session_id": "sess_d5390b48-b0b8-4849-885d-c55185f6d219",
+      "started": "2026-11-29T03:10:16+08:00",
+      "ended": "2026-11-29T03:43:22+08:00",
+      "handoff": ".relay/journal/HANDOFF-014.md",
+      "status": "done"
+    },
+    {
+      "n": 15,
+      "session_id": "sess_f453d37d-5e62-4305-950a-3998773e6b7d",
+      "started": "2026-11-29T03:43:59+08:00",
       "ended": null,
       "handoff": null,
       "status": "active"
+    },
+    {
+      "n": 16,
+      "session_id": "sess_6a887bdf-7519-4bd6-b394-b0944627d621",
+      "started": "2026-11-29T04:44:29+08:00",
+      "ended": null,
+      "handoff": ".relay/journal/HANDOFF-015.md",
+      "status": "active"
+    },
+    {
+      "n": 17,
+      "session_id": "sess_271e0b45-febc-4dc7-ac40-01c6d3041e12",
+      "started": "2026-11-29T05:06:37+08:00",
+      "ended": "2026-11-29T05:38:44+08:00",
+      "handoff": ".relay/journal/HANDOFF-016.md",
+      "status": "done"
+    },
+    {
+      "n": 18,
+      "session_id": "sess_602a7660-8ea5-4909-bd51-407ae828ccbb",
+      "started": "2026-11-29T05:41:26+08:00",
+      "ended": "2026-11-29T06:22:14+08:00",
+      "handoff": ".relay/journal/HANDOFF-017.md",
+      "status": "done"
     }
   ],
   "inject": {
-    "hash": "4121f30de2dd",
+    "hash": "d4938012c8d0",
     "rounds": 0,
-    "at": "2026-11-29T00:28:36+08:00"
+    "at": "2026-11-29T05:41:26+08:00"
   }
 }

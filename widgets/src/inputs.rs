@@ -32,9 +32,7 @@ use icons::DtkIcon;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
-use crate::buttons::{
-    button_minimized_size_for, child_id, resolve_button_colors, BrushState, ButtonKind,
-};
+use crate::buttons::{child_id, resolve_button_colors, BrushState, ButtonKind};
 
 /// 眼钮显示态图标（DTK SP_ShowPassword → findQIcon("password_show")，本机近似）。
 pub const ICON_PASSWORD_SHOW: &str = "visibility";
@@ -47,15 +45,12 @@ pub const ICON_FOLDER_OPEN: &str = "folder-open";
 
 /// DTK 单行输入高（PM_ButtonMinimizedSize 24/36）。
 pub fn line_edit_height_for(mode: SizeMode) -> f64 {
-    button_minimized_size_for(mode)
+    crate::sizemode::button_minimized_size(mode)
 }
 
 /// 输入框右侧特征钮宽（dlineedit_p.h defaultButtonWidth = element(28, 40)）。
 pub fn side_button_width_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => 28.0,
-        SizeMode::Normal => 40.0,
-    }
+    crate::sizemode::line_edit_side_button_width(mode)
 }
 
 /// 搜索框编辑态图标 x（dsearchedit.cpp 动画终点 `QPoint(10, y)`）。
@@ -211,10 +206,12 @@ impl RenderOnce for SuggestSideButton {
         let press = resolve_button_colors(ButtonKind::Suggest, BrushState::Press, &p, dark);
         let w = side_button_width_for(cx.dtk_theme().size_mode());
         let h = line_edit_height_for(cx.dtk_theme().size_mode());
+        // dlineedit_p.h iconSize()：紧凑 18 / 普通 24
+        let icon_side = crate::sizemode::line_edit_icon_size(cx.dtk_theme().size_mode());
         let fg = p.highlighted_text().to_hsla();
 
         let content = match self.icon {
-            Some(icon) => icon.color(fg).size(px(16.0)).into_any_element(),
+            Some(icon) => icon.color(fg).size(px(icon_side as f32)).into_any_element(),
             None => div()
                 .text_color(fg)
                 .text_size(px(14.))
@@ -268,7 +265,9 @@ impl RenderOnce for PasswordEyeButton {
 /// `DLineEdit`：DTK 单行输入（高 24/36，圆角/配色走 DTK 主题映射）。
 pub fn line_edit(state: &Entity<InputState>, cx: &App) -> Input {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
-    Input::new(state).h(px(h as f32))
+    // 注意：Input 自带同名 inherent `h()`（多行专用），必须走 Styled::h 才能
+    // 覆盖 gpui-kit 默认 input_h(Size::Medium)=32，否则紧凑 24 不生效。
+    gpui_kit::Styled::h(Input::new(state), px(h as f32))
 }
 
 /// 新建显隐状态句柄（初始密文）。调用方持有（Gallery 等保留实体）。
@@ -296,20 +295,17 @@ pub fn password_edit(
     cx: &App,
 ) -> Input {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
-    Input::new(state)
-        .h(px(h as f32))
-        .suffix(PasswordEyeButton {
-            id: ElementId::named_usize("dtk-password-eye", 0),
-            state: state.clone(),
-            echo: echo.clone(),
-        })
+    gpui_kit::Styled::h(Input::new(state), px(h as f32)).suffix(PasswordEyeButton {
+        id: ElementId::named_usize("dtk-password-eye", 0),
+        state: state.clone(),
+        echo: echo.clone(),
+    })
 }
 
 /// `DSearchEdit`：搜索输入——search 前缀图标 + 可清除。
 pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
-    Input::new(state)
-        .h(px(h as f32))
+    gpui_kit::Styled::h(Input::new(state), px(h as f32))
         .cleanable(true)
         .prefix(
             div()
@@ -332,7 +328,7 @@ pub fn file_chooser_edit(
     let h = line_edit_height_for(cx.dtk_theme().size_mode());
     let btn = SuggestSideButton::new(child_id(&id.into(), "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
         .on_click(on_choose);
-    Input::new(state).h(px(h as f32)).suffix(btn)
+    gpui_kit::Styled::h(Input::new(state), px(h as f32)).suffix(btn)
 }
 
 /// `DSpinBox`：数字输入 + 上下步进（dspinbox.cpp：内部即 DLineEdit + 步进钮）。

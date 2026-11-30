@@ -17,6 +17,7 @@ use gpui_kit::App;
 
 use crate::color::{adjust_color, adjust_lightness, blend_color, ColorType, DtkColor};
 use crate::palette::standard_palette;
+use crate::state::SizeMode;
 
 /// 按钮的 hover/press 色（generatedBrush 规则）。
 fn button_hover(button: DtkColor, dark: bool) -> DtkColor {
@@ -37,9 +38,13 @@ fn primary_press(highlight: DtkColor) -> DtkColor {
 }
 
 /// 生成 DTK 主题的 gpui-kit `ThemeConfig` JSON。
-pub fn config_json(color_type: ColorType) -> String {
+///
+/// `radius` 取 `PM_FrameRadius`：紧凑 6 / 普通 8（dstyle.cpp:1659），
+/// 让 gpui-kit 自带组件（Input/Menu…）的圆角随尺寸模式切换。
+pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
     let p = standard_palette(color_type);
     let dark = matches!(color_type, ColorType::Dark);
+    let radius = size_mode.frame_radius() as u64;
     let c = |v: serde_json::Value| v;
     let hex = |col: DtkColor| serde_json::Value::String(col.to_hex());
     let _ = c;
@@ -47,8 +52,8 @@ pub fn config_json(color_type: ColorType) -> String {
     let v = serde_json::json!({
         "name": if dark { "DTK Dark" } else { "DTK Light" },
         "mode": if dark { "dark" } else { "light" },
-        "radius": 8,          // PM_FrameRadius（普通模式）
-        "radius.lg": 8,
+        "radius": radius,     // PM_FrameRadius（尺寸模式相关：6/8）
+        "radius.lg": radius,
         "window.radius": 18,  // PM_TopLevelWindowRadius
         "colors": {
             // 基面
@@ -98,14 +103,14 @@ pub fn config_json(color_type: ColorType) -> String {
 }
 
 /// 解析为 gpui-kit ThemeConfig（验证 JSON 合法性）。
-pub fn load_config(color_type: ColorType) -> ThemeConfig {
-    serde_json::from_str::<ThemeConfig>(&config_json(color_type))
+pub fn load_config(color_type: ColorType, size_mode: SizeMode) -> ThemeConfig {
+    serde_json::from_str::<ThemeConfig>(&config_json(color_type, size_mode))
         .expect("dtk theme config json must be valid")
 }
 
-/// 应用 DTK 主题到 gpui-kit 全局 Theme（切换亮暗时调用）。
-pub fn apply(cx: &mut App, color_type: ColorType) {
-    let cfg = Rc::new(load_config(color_type));
+/// 应用 DTK 主题到 gpui-kit 全局 Theme（切换亮暗/尺寸模式时调用）。
+pub fn apply(cx: &mut App, color_type: ColorType, size_mode: SizeMode) {
+    let cfg = Rc::new(load_config(color_type, size_mode));
     let mode = if color_type.is_dark() {
         ThemeMode::Dark
     } else {
@@ -123,21 +128,36 @@ mod tests {
 
     #[test]
     fn light_config_json_valid_and_keyed() {
-        let cfg = load_config(ColorType::Light);
+        let cfg = load_config(ColorType::Light, SizeMode::Normal);
         assert_eq!(cfg.name.to_string(), "DTK Light");
-        let v: serde_json::Value = serde_json::from_str(&config_json(ColorType::Light)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&config_json(ColorType::Light, SizeMode::Normal)).unwrap();
         assert_eq!(v["colors"]["background"], "#F8F8F8");
         assert_eq!(v["colors"]["primary"], "#0081FF");
         assert_eq!(v["colors"]["foreground"], "#000000B2");
         assert_eq!(v["colors"]["danger"], "#FF5736");
         assert_eq!(v["window.radius"], 18);
+        // PM_FrameRadius 普通 8
+        assert_eq!(v["radius"], 8);
         // hover 是按 generatedBrush 计算的具体值，不等于基色
         assert_ne!(v["colors"]["button.hover.background"], "#E5E5E5");
     }
 
     #[test]
+    fn compact_config_uses_frame_radius_6() {
+        let v: serde_json::Value =
+            serde_json::from_str(&config_json(ColorType::Light, SizeMode::Compact)).unwrap();
+        assert_eq!(v["radius"], 6);
+        assert_eq!(v["radius.lg"], 6);
+        // 顶窗圆角与尺寸模式无关
+        assert_eq!(v["window.radius"], 18);
+        let _ = load_config(ColorType::Dark, SizeMode::Compact);
+    }
+
+    #[test]
     fn dark_config_valid() {
-        let v: serde_json::Value = serde_json::from_str(&config_json(ColorType::Dark)).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&config_json(ColorType::Dark, SizeMode::Normal)).unwrap();
         assert_eq!(v["colors"]["background"], "#252525");
         assert_eq!(v["colors"]["primary"], "#024CCA");
         assert_eq!(v["colors"]["danger"], "#E43F2E");

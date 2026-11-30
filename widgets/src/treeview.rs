@@ -63,10 +63,7 @@ pub const GROUPBOX_LABEL_SPACING: f64 = 6.0;
 
 /// 布局间距（PM_Layout*Spacing：DSizeModeHelper 普通 5/紧凑 2）。
 pub fn layout_spacing_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Normal => 5.0,
-        SizeMode::Compact => 2.0,
-    }
+    crate::sizemode::layout_spacing(mode)
 }
 
 /// 背景组默认 itemMargins（layout contentsMargins = PM_Layout*Margin = FrameRadius）。

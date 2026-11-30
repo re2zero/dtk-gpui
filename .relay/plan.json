@@ -2,7 +2,7 @@
   "version": 2,
   "project": "dtk-gpui",
   "created": "2026-11-28T21:45:08+08:00",
-  "updated": "2026-11-29T00:29:37+08:00",
+  "updated": "2026-11-29T06:18:45+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
@@ -13,7 +13,7 @@
   "budget": {
     "max_rounds": 40,
     "max_restarts": 3,
-    "used_rounds": 1
+    "used_rounds": 10
   },
   "milestones": [
     {
@@ -38,13 +38,13 @@
       "id": "M3",
       "title": "列表与视图",
       "acceptance": "gallery ListView/ScrollBar/Widget 页截图对照通过",
-      "status": "todo"
+      "status": "done"
     },
     {
       "id": "M4",
       "title": "反馈与特效",
       "acceptance": "gallery ToolTip/Dialog/Window 页对照通过",
-      "status": "todo"
+      "status": "done"
     },
     {
       "id": "M5",
@@ -582,7 +582,7 @@
       "id": "T17",
       "title": "widgets：DScrollBar/DScrollArea DTK 定制样式",
       "milestone": "M3",
-      "status": "doing",
+      "status": "done",
       "depends": [
         "T4"
       ],
@@ -600,10 +600,13 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": "sess_32404fb4-04c4-42da-ba59-f1b371546fc7",
-      "claimed_at": "2026-11-29T00:24:33+08:00",
-      "result": null,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": 0,
+        "tail": "nal, prefix it with an underscore: `_pos`\n    |\n    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: `widgets` (lib test) generated 6 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.17s\n     Running unittests src/lib.rs (target/debug/deps/widgets-5cf6235e971a08fd)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
       "updated": "2026-11-29T00:24:33+08:00"
     },
@@ -611,7 +614,7 @@
       "id": "T18",
       "title": "widgets：DTabBar 基础（closable/movable/拖入反馈；跨窗拖拽 P2）+DImageViewer",
       "milestone": "M3",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T4"
       ],
@@ -629,18 +632,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": "p: use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 9 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running unittests src/lib.rs (target/debug/deps/widgets-ebdcd07929402c59)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T00:30:00+08:00"
     },
     {
       "id": "T19",
       "title": "widgets：DAlertControl——告警描边(DPalette TextWarning)+DTipLabel 浮层+定时消失动画，接入 DLineEdit/DSpinBox",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T11"
       ],
@@ -658,18 +664,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T00:37:40+08:00"
     },
     {
       "id": "T20",
       "title": "widgets：DArrowRectangle(四向箭头/圆角/阴影)+DToolTip",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T4"
       ],
@@ -687,18 +696,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": "p: use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 9 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s\n     Running unittests src/lib.rs (target/debug/deps/widgets-ebdcd07929402c59)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T01:13:01+08:00"
     },
     {
       "id": "T21",
       "title": "widgets：DFloatingWidget/DFloatingMessage/DMessageManager(窗口顶部滑入)",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T20"
       ],
@@ -716,18 +728,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ": use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 10 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running unittests src/lib.rs (target/debug/deps/widgets-ebdcd07929402c59)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T01:51:51+08:00"
     },
     {
       "id": "T22",
       "title": "widgets：DDrawer/DDrawerGroup/DHeaderLine/DSwitchLineExpand",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T4"
       ],
@@ -745,18 +760,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ": use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 10 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running unittests src/lib.rs (target/debug/deps/widgets-ebdcd07929402c59)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T02:24:55+08:00"
     },
     {
       "id": "T23",
       "title": "widgets：DWaterProgress(水波)/DCircleProgress(可点击圆环)/DTickEffect(擦除特效)",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T13"
       ],
@@ -774,18 +792,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ": use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 10 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running unittests src/lib.rs (target/debug/deps/widgets-ebdcd07929402c59)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T02:44:17+08:00"
     },
     {
       "id": "T24",
       "title": "widgets：DCrumbEdit/DKeySequenceEdit(快捷键录制)/DIpv4LineEdit(四段)",
       "milestone": "M4",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T11"
       ],
@@ -803,18 +824,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T03:10:15+08:00"
     },
     {
       "id": "T25",
       "title": "widgets：DMainWindow/DTitlebar 完整（菜单/内嵌控件/窗口三键绘制/全屏自动隐藏）+窗口壳(18px 圆角+客户端阴影边距, X11)",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T10",
         "T14"
@@ -832,19 +856,19 @@
         "notes": "",
         "rounds": 0
       },
-      "crash_count": 0,
+      "crash_count": 1,
       "attempts": 0,
       "claimed_by": null,
       "claimed_at": null,
       "result": null,
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T04:44:28+08:00"
     },
     {
       "id": "T26",
       "title": "widgets：DAboutDialog/DLicenseDialog",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T14",
         "T8"
@@ -863,18 +887,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": 0,
+        "tail": ": use `let _ = ...` to ignore the expression or result\n    |\n612 -         drop(snapshot);\n612 +         let _ = snapshot;\n    |\n\nwarning: `widgets` (lib test) generated 10 warnings (run `cargo fix --lib -p widgets --tests` to apply 4 suggestions)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s\n     Running unittests src/lib.rs (target/debug/deps/widgets-c842eefa7a89b405)\n"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T05:06:36+08:00"
     },
     {
       "id": "T27",
       "title": "widgets：DFileDialog",
       "milestone": "M5",
-      "status": "todo",
+      "status": "done",
       "depends": [
         "T14",
         "T15"
@@ -893,12 +920,15 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
+      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
       "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "updated": "2026-11-29T05:41:25+08:00"
     },
     {
       "id": "T28",

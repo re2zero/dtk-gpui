@@ -31,18 +31,12 @@ use theme::ActiveDtkTheme;
 
 /// 开关轨道尺寸（FlowStyle switchButton.indicator，宽=柄宽×5/3）。
 pub fn switch_groove_size_for(mode: SizeMode) -> (f64, f64) {
-    match mode {
-        SizeMode::Compact => (40.0, 20.0),
-        SizeMode::Normal => (50.0, 24.0),
-    }
+    crate::sizemode::switch_button_groove_size(mode)
 }
 
 /// 开关柄尺寸（FlowStyle switchButton.handle）。
 pub fn switch_handle_size_for(mode: SizeMode) -> (f64, f64) {
-    match mode {
-        SizeMode::Compact => (24.0, 20.0),
-        SizeMode::Normal => (30.0, 24.0),
-    }
+    crate::sizemode::switch_button_handle_size(mode)
 }
 
 /// 开关轨道色（FlowStyle switchButton.background：light rgba(50,50,50,.2)、dark #1A1A1A）。
@@ -81,6 +75,12 @@ pub const SLIDER_GROOVE_HEIGHT: f64 = 4.0;
 /// 滑条柄尺寸（FlowStyle slider.handle 20×24）。
 pub fn slider_handle_size() -> (f64, f64) {
     (20.0, 24.0)
+}
+
+/// 滑条柄尺寸（PM_SliderLength × PM_SliderControlThickness）：
+/// 紧凑 16×20 / 普通 20×24（dstyle.cpp:2245-2249）。
+pub fn slider_handle_size_for(mode: SizeMode) -> (f64, f64) {
+    crate::sizemode::slider_handle_size(mode)
 }
 
 /// 滑条值→填充比例（线性，[min,max] 截断）。
@@ -155,9 +155,11 @@ impl RenderOnce for SwitchButton {
         let dark = cx.dtk_is_dark();
         let p = cx.dtk_palette().clone();
         let highlight = p.highlight();
-        let (gw, gh) = switch_groove_size_for(cx.dtk_theme().size_mode());
-        let (hw, hh) = switch_handle_size_for(cx.dtk_theme().size_mode());
-        let radius = if cx.dtk_theme().size_mode() == SizeMode::Compact { 6.0 } else { 8.0 };
+        let mode = cx.dtk_theme().size_mode();
+        let (gw, gh) = switch_groove_size_for(mode);
+        let (hw, hh) = switch_handle_size_for(mode);
+        // PE_SwitchButtonGroove/Handle 都用 PM_FrameRadius
+        let radius = crate::sizemode::frame_radius(mode);
         let checked = self.checked;
 
         let groove_color = switch_groove_color(dark);
@@ -410,11 +412,13 @@ impl RenderOnce for RadioButton {
 /// DTK 主题映射；柄形为 gpui-kit 圆点（DTK 20×24 竖椭圆待后续像素级对齐）。
 pub fn slider(state: &Entity<SliderState>, cx: &App, ticks: Option<f64>) -> gpui_kit::AnyElement {
     let groove_h = SLIDER_GROOVE_HEIGHT;
+    // 柄厚随尺寸模式：紧凑 20 / 普通 24（gpui-kit 柄形本身仍为圆点，见模块注释）
+    let handle_h = slider_handle_size_for(cx.dtk_theme().size_mode()).1;
     let row = div()
         .flex()
         .items_center()
         .w(px(200.))
-        .h(px(24.))
+        .h(px(handle_h as f32))
         .child(Slider::new(state));
     if let Some(interval) = ticks {
         let positions = slider_tick_positions(
@@ -495,6 +499,9 @@ mod tests {
     fn slider_metrics() {
         assert_eq!(SLIDER_GROOVE_HEIGHT, 4.0);
         assert_eq!(slider_handle_size(), (20.0, 24.0));
+        // PM_SliderLength / PM_SliderControlThickness 随尺寸模式
+        assert_eq!(slider_handle_size_for(SizeMode::Compact), (16.0, 20.0));
+        assert_eq!(slider_handle_size_for(SizeMode::Normal), (20.0, 24.0));
     }
 
     #[test]

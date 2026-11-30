@@ -118,18 +118,12 @@ pub fn generated_brush(
 
 /// PM_ButtonMinimizedSize（dstyle.cpp：`DSizeModeHelper::element(24, 36)`）。
 pub fn button_minimized_size_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => 24.0,
-        SizeMode::Normal => 36.0,
-    }
+    crate::sizemode::button_minimized_size(mode)
 }
 
 /// PM_FrameRadius（dstyle.cpp：紧凑 6，普通 8）。
 pub fn frame_radius_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => 6.0,
-        SizeMode::Normal => 8.0,
-    }
+    crate::sizemode::frame_radius(mode)
 }
 
 fn frame_radius(cx: &App) -> Pixels {
@@ -250,6 +244,7 @@ pub struct PushButton {
     kind: ButtonKind,
     disabled: bool,
     stretch: bool,
+    font_size: f64,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -266,6 +261,7 @@ impl PushButton {
             kind: ButtonKind::Push,
             disabled: false,
             stretch: false,
+            font_size: 14.0,
             on_click: None,
         }
     }
@@ -282,6 +278,12 @@ impl PushButton {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// 覆盖文字字号（DFloatingMessage 的动作按钮用 QLabel 同款 16px）。
+    pub fn font_size(mut self, size: f64) -> Self {
+        self.font_size = size;
         self
     }
 
@@ -318,7 +320,7 @@ impl RenderOnce for PushButton {
             .h(h)
             .px(px_pad)
             .rounded(radius)
-            .text_size(px(14.))
+            .text_size(px(self.font_size as f32))
             .when(self.disabled, |d| {
                 d.bg(disabled.bg).text_color(disabled.fg).cursor_default()
             })
@@ -400,21 +402,14 @@ impl IconButton {
     }
 }
 
-/// 读取（或初始化）窗口内按键式 hover 状态。
-fn hover_state(window: &mut Window, cx: &mut App, key: &ElementId) -> bool {
-    *window
-        .use_keyed_state(child_id(key, "hover"), cx, |_, _| false)
-        .read(cx)
+/// 读取按键式 hover 状态（`crate::flags`：可在渲染与事件回调中安全调用）。
+fn hover_state(_window: &mut Window, cx: &mut App, key: &ElementId) -> bool {
+    crate::flags::read_flag(key, "hover", cx)
 }
 
 /// 写入 keyed hover 状态（on_hover 回调内调用）。
 pub(crate) fn set_hover_state(key: &ElementId, entered: bool, window: &mut Window, cx: &mut App) {
-    window
-        .use_keyed_state(child_id(key, "hover"), cx, |_, _| false)
-        .update(cx, |h, cx| {
-            *h = entered;
-            cx.notify();
-        });
+    crate::flags::set_flag(key, "hover", entered, window, cx);
 }
 
 /// hover 图标放大：hovered 时以变化的元素 id 重挂载并播放 150ms 放大动画。
@@ -790,7 +785,9 @@ impl RenderOnce for FloatingButton {
         let highlight = p.highlight();
         let highlighted_text = p.highlighted_text();
         let hovered = !self.disabled && hover_state(window, cx, &self.id);
-        let side = button_minimized_size_for(cx.dtk_theme().size_mode());
+        // CT_IconButton FloatingButton：紧凑 42 / 普通 54（内容 36/48 + 3px 阴影边）
+        let outer = crate::sizemode::floating_button_size(cx.dtk_theme().size_mode());
+        let content = outer - 2.0 * crate::sizemode::floating_button_frame_margin();
         let id = self.id.clone();
 
         // 阴影：adjustL(+30)（对 Highlight 底），radius 5，y 偏移 2
@@ -821,15 +818,10 @@ impl RenderOnce for FloatingButton {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(side as f32))
-            .rounded_full()
-            .shadow(vec![shadow])
-            .when(self.disabled, |d| d.bg(disabled_bg.to_hsla()).cursor_default())
+            .size(px(outer as f32))
+            .when(self.disabled, |d| d.cursor_default())
             .when(!self.disabled, |d| {
-                d.bg(normal_bg.to_hsla())
-                    .hover(move |s| s.bg(hover_bg.to_hsla()))
-                    .active(move |s| s.bg(press_bg.to_hsla()))
-                    .cursor_pointer()
+                d.cursor_pointer()
                     .on_hover({
                         let key = id.clone();
                         move |entered, window, cx| set_hover_state(&key, *entered, window, cx)
@@ -838,7 +830,23 @@ impl RenderOnce for FloatingButton {
                         d.on_click(move |e, w, cx| cb(e, w, cx))
                     })
             })
-            .child(icon)
+            .child(
+                div()
+                    .id(child_id(&id, "floating-bg"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(content as f32))
+                    .rounded_full()
+                    .shadow(vec![shadow])
+                    .when(self.disabled, |d| d.bg(disabled_bg.to_hsla()))
+                    .when(!self.disabled, |d| {
+                        d.bg(normal_bg.to_hsla())
+                            .hover(move |s| s.bg(hover_bg.to_hsla()))
+                            .active(move |s| s.bg(press_bg.to_hsla()))
+                    })
+                    .child(icon),
+            )
     }
 }
 

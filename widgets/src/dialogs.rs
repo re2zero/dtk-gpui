@@ -101,26 +101,17 @@ pub const INPUT_DIALOG_CANCEL_TEXT: &str = "取消";
 
 /// 标题栏高度（40/50）。
 pub fn dialog_titlebar_height_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => DIALOG_TITLEBAR_HEIGHT_COMPACT,
-        SizeMode::Normal => DIALOG_TITLEBAR_HEIGHT,
-    }
+    crate::sizemode::titlebar_height(mode)
 }
 
-/// 按钮间分割线高度（20/30）。
+/// 按钮间分割线高度（20/30；ddialog.cpp `element(20, 30)`）。
 pub fn dialog_separator_height_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => DIALOG_SEPARATOR_HEIGHT_COMPACT,
-        SizeMode::Normal => DIALOG_SEPARATOR_HEIGHT,
-    }
+    crate::sizemode::dialog_button_line_height(mode)
 }
 
 /// 标题栏图标尺寸（24/32）。
 pub fn dialog_icon_size_for(mode: SizeMode) -> f64 {
-    match mode {
-        SizeMode::Compact => DIALOG_ICON_SIZE_COMPACT,
-        SizeMode::Normal => DIALOG_ICON_SIZE,
-    }
+    crate::sizemode::dialog_icon_size(mode)
 }
 
 /// 按钮之间的实际视觉间隙：spacing 5 + 3px 线槽 + spacing 5 = 13。
