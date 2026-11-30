@@ -1,53 +1,108 @@
-# 项目计划：dtk-gpui
+# 项目计划：dtk-gpui（第三轮：收尾打磨）
 
-<!-- 本文件是接力的「计划层」真相源：里程碑完成就勾选，决策与死路只追加不删改。
-     全部完成或终止时：在文件顶部另起一行写入「退出标记」——HTML 注释内写 RELAY:EXIT。 -->
+<!-- 本文件是接力的「计划层」真相源。前两轮已完整归档：
+     .relay/archive/2026-11-29-plan/（第一轮 M0–M5，T1–T34）
+     .relay/archive/2026-11-30-plan/（第二轮 M6–M10，T35–T61，27/27） -->
 
 ## 目标与范围
 
-**一句话目标**：用 Rust + gpui-kit（0.11.0，crates.io，pin gpui-pre）1:1 复刻 DTK6（dtkwidget 6.7）的全部可见控件、图标机制与主题系统，产出「可复用组件库 + 复刻 Qt `collections` 示例的 gallery」，gallery 与 Qt 原版逐页截图对照作为验收基准。
+**一句话目标**：清偿前两轮记账的「仍在册」差异——known-issues 三项（紧凑 FloatingMessage
+高度、DSpinBox stepper 排布、横向滚动条 golden）+ T37/T38 两处像素遗留（bevel 1px 描边、
+聚焦 2px 实边）+ DSearchEdit 空闲居中/编辑滑动动画。每任务仍走
+「C++ oracle 真值 → gallery 截图 → widget_diff → 修复 → verify」SOP。
 
-**Out of scope（明确不做）**：
-- 不迁移 QStyle/QSS 机制（改为逐控件提取绘制规格：尺寸/圆角/配色/状态机）
-- 不追求 Qt 文本光栅化像素级一致（验收标准：几何、颜色、形状、状态、图标主题行为一致）
-- 废弃类不复刻：DSegmentedControl、DImageButton、DToast、DBaseExpand、DExpandGroup、DSimpleListView、DThemeManager、DApplicationHelper（已废弃）
-- DPrintPreviewDialog、DSettingsDialog（依赖 dtkcore DSettings JSON）→ P2 按需，不阻塞主线
-- Wayland 专属效果（behind-window blur、treeland 外观协议）后置；先以本机 X11 会话为准
-- Qt typedef 别名类（DTableView/DTreeView 等无独立实现的）不单独实现，靠委托/样式层覆盖
+**Out of scope（延续归档 PLAN，不翻案）**：文本光栅化像素级一致；Wayland 专属效果；
+菜单子菜单展开；第一轮已定死 quirk（accent 硬编码等）。
 
 ## 里程碑
 
-- [ ] M0 骨架与主题管线 —— 验收：cargo check --workspace 通过；gallery 壳可运行、浅/深色切换生效；首页截图与 Qt collections 对照通过
-- [ ] M1 图标子系统（DCI + 三级查找链） —— 验收：DCI 解析单测对照 dtkcore 行为通过；Icon::from_theme 渲染系统 bloom 图标（含亮暗两态）；gallery 图标矩阵页截图对照
-- [ ] M2 P0 基础控件（约 20 个） —— 验收：gallery Button/Edit/Slider/Spinner/ProgressBar 页截图对照通过
-- [ ] M3 列表与视图 —— 验收：gallery ListView/ScrollBar/Widget 页截图对照通过
-- [ ] M4 反馈与特效 —— 验收：gallery ToolTip/Dialog/Window 页对照通过
-- [ ] M5 应用层与收尾 —— 验收：16 页全回归对照通过 + README/使用文档
-## 当前焦点
-- 当前里程碑：M0
-- 下一步精确动作：`python3 relay.py next-task` → 认领 T1（git init + workspace 骨架：根 Cargo.toml members `theme` `icons` `widgets` `gallery` + 根 facade crate dtk-gpui re-export 三个库 crate；`cargo check --workspace` 过）。
-- 任务账本：29 个任务见 plan.json（T1–T29），依赖已串好；M0 内 T3（oracle 截图管线）与 T2（theme）可并行。
+- [x] M1 在册清单清偿
+- [ ] M2 像素遗留+收尾
+## 任务账本（以 `.relay/plan.json` 为准）
 
-## 关键规格速查（实现时直接对照，勿重新调查）
+- **T1 ✅ 紧凑 FloatingMessage 高度校准**：t62 探针真值 → 紧凑 padding 6/spacing 2/
+  按钮 88×28、卡高补 `max(2r)`；紧凑临时 218×42、常驻 474×46 与 Qt 一致。
+- **T2 ✅ DSpinBox stepper 重排**：t63 探针真值（视觉方钮 38×38/32×32、间隙 13/10、
+  Light→Dark 渐变+FrameBorder、caret 1px 折线）→ 自绘 SpinBox + 数值读写；
+  对 Qt grab 亮/暗 meanΔ0.55/0.52，实机点击 0→1→0。
+- **T3 ✅ 横向滚动条 golden 校准**：t64 探针证 subControlRect 几何正确（85×16@0/118/235）
+  但本机 6.7.47 绘制误用竖直线程；实现按 6.7.52 源码镜像（贴底 2px、厚度=高/2），
+  ScrollBar 页新增 220×16 横向三态陈列入 oracle，直值测试锁定。
+- **T4 ✅ DSearchEdit 补全**：t65 探针真值（空闲 iconWidget 70/90×24 居中、组尾 12、
+  聚焦 action 图标 x=3/y=7、文本左缘 30、清除钮 26×22 白圆 14+#838C9C X）→ 自绘 SearchEdit
+  + 200ms OutCubic（交叉淡入）+ 内置 search_indicator/edit-clear SVG；
+  对 Qt grab 空闲亮/暗/紧凑 meanΔ 0.43/0.53/0.51，60fps 实测滑行动画。
+- T5 按钮 bevel 1px 顶/底 shade + 聚焦 2px 实边（T37/T38 遗留）。
+- T6 第三轮全量回归收尾 + 归档（依赖 T1–T5）。
+## 逐控件校准方法论
 
-- **调色板真值**：`.reference/dtkgui/src/kernel/dguiapplicationhelper.cpp` L793–867 四张表（light_qpalette/dark_qpalette/light_dpalette/dark_dpalette）。关键值：Window `#f8f8f8`/`#252525`、Base `white`/`#282828`、Button `#e5e5e5`/`#444444`、Highlight `#0081ff`/`#024CCA`、HighlightedText `white`/`#F1F6FF`、Text `rgba(0,0,0,.70)`/`rgba(255,255,255,.70)`、TextWarning `#FF5736`/`#E43F2E`、ItemBackground `rgba(0,0,0,.03)`/`rgba(255,255,255,.05)`、TextTips `rgba(*,*,*,.60)`、FrameBorder `rgba(0,0,0,.05)`/`rgba(255,255,255,.1)`、PlaceholderText `rgba(85,85,85,.4)`/`rgba(192,198,212,.4)`、ObviousBackground `rgba(*,*,*,.1)`。派生规则：Disabled=blendColor(原色, window×alphaF) light .6/dark .7；Inactive light .4/dark .6；toColorType 亮度阈值 `Y=0.299R+0.587G+0.114B`，`round(Y*255)>191` → Light。adjustColor：HSL/RGB/Alpha 各 ±100，正向 `(max-base)*inc/100+base`，负向 `base*(1+inc/100)`。
-- **像素规格**：`.reference/dtkwidget/src/widgets/dstyle.cpp:1645-1725`。PM_FrameRadius 6/8（紧凑/普通）、PM_TopLevelWindowRadius 18、PM_ContentsMargins/Spacing 10、PM_FocusBorderWidth 2、Switch 轨道 24×20/30×24、PM_ButtonMinimizedSize 24/36、ToolTip 宽 300、FloatingWidget ShadowRadius 4/8。对话框：DEFAULT_WIDTH 380、BORDER_RADIUS 4、BUTTON_HEIGHT 28（dialog_constants.h）；BUTTON_HEIGHT 22（dconstants.h）。字号 DFontSizeManager T1–T11（dstyleoption.h:165）。
-- **DCI 格式**：容器在 `~/work/repo/dde/dtkcore/src/dci/ddcifile.cpp`（magic `"DCI"`3B+0 填充、version 1B、fileCount 3B LE 小端、每节点 72B=type1+name63(0 填充)+size8 LE；symlink data=目标路径；目录内子节点按名排序）。包内布局与匹配在 `.reference/dtkgui/src/util/ddciicon.cpp`：`/<size>/<mode.theme>/<scale>/<layer>.webp`，mode∈normal/disabled/hover/pressed，theme∈light/dark，层名属性链 prior→format[.alpha8]→[Np]→palette(role 或 role_h_s_l_r_g_b_a 8 段)；匹配权重 mode+2/theme+1，mode 可回退 normal，**theme 不跨亮暗回退**；HiDPI 取 `imagePixelRatio>=ceil(dpr)` 层否则最大层。palette 4 角色 Foreground/Background/HighlightForeground/Highlight（ddciiconpalette.h），SourceIn 着色 + adjustColor 层微调。动图 DDciIconPlayer 逐帧。
-- **图标查找链**：`.reference/dtkgui/src/util/dicontheme.cpp` L230–315。路径序 `$XDG_DATA_HOME/dsg/icons` → `$DSG_DATA_DIRS`（空则 `/usr/share/dsg`）+`/icons` → 应用内资源；名字降级 `组/name.dci`→`name.dci`（无组）→无主题→built-in 兜底。引擎优先级 DCI→builtin→XDG→原生；XDG SVG 对 `.ColorScheme-Text/.ColorScheme-Highlight` 注入调色板样式表。
-- **gpui-kit 扩展点**：ThemeRegistry JSON 热重载（`apply_config`）；`AssetSource::load(path)` + `Icon::default().data(bytes)` 字节直喂；单色 SVG 自动染色（alpha mask）；多色图走 `img()`。Ely-GPUI-Components（`.reference/ely-gpui-components`）与 gpui-kit 同 gpui-pre 快照可同窗共存，palette 36 角色 + 73 token 的组织方式值得参考。
-- **视觉基准**：Qt 原版截图 `.reference/dtk-collections.png`；oracle 工作流已验证：`wmctrl -l` 定位窗口 → `xdotool windowactivate --sync` → `scrot -a X,Y,W,H`。
+沿用第二轮固化的 SOP 与工具链：`tools/probe/`（**active_grab 模式**：activateWindow+
+250ms 事件泵+clearFocus+多顶层 hide 链）、`tools/widget_diff.py`、`tools/oracle.sh`、
+`tools/click_tour.sh`、`tools/edge_metrics.py`。探针图标先验证存在（list/grid/caret-up 缺失
+走回退分支）。关键规格速查与决策死路见两轮归档。
 
 ## 决策与死路（追加式）
 
-- 2026-11-28 初始化计划。
-- 2026-11-28 **命名约定（用户指示）**：项目根已叫 dtk-gpui，crate 目录与包名去掉 `dtk-` 前缀 → `theme/`、`icons/`、`widgets/`、`gallery/` + 根 facade（包名 dtk-gpui，src/lib.rs re-export）。原方案的 `dtk-core` 拆除：Rust 包名 `core` 与内建 core crate 冲突（E0659 歧义）——DCI 容器解析并入 `icons`（仅图标使用），颜色算法并入 `theme`。
-- 2026-11-28 **架构分层**：行为层继承 gpui-kit 0.11.0（不 fork），外观层 DTK 化。双层取色：gpui-kit ThemeRegistry JSON 承载可映射角色（让 gpui-kit 自带组件也呈 DTK 观感）+ 自有 `DtkPalette: Global` 承载 DPalette 11 个扩展角色。控件实现三分法：A=gpui-kit 组件+DTK 主题覆盖；B=gpui base 原语拼装；C=纯自研 custom element。
-- 2026-11-28 **图标**：运行时读系统图标（不打包进二进制），三级链 dsg DCI → built-in → XDG bloom SVG；解析结果全局缓存。webp 解码用 image crate（含动图帧），alpha8 为裸灰度缓冲。
-- 2026-11-28 **验收方法**：1:1 不靠目测——tools/oracle.sh 启动 Qt collections 截 golden 图，gallery 每页提供 `--page <name> --screenshot <file>` 离屏截图参数，逐页对照检查单（颜色值/圆角/间距/字号/状态/图标）。像素级文本一致明确不作为验收标准。
-- 2026-11-28 **环境事实**：deepin rolling，X11（:0），Vulkan OK（GTX 1650S+AMD 核显），Noto Sans CJK SC 在位，Rust 1.99.1，scrot/wmctrl/xdotool 可用。sudo 需密码（不可交互输入）→ 系统包一律 `apt-get download` + `dpkg-deb -x`（已用此法拿到 collections 二进制）。
+- 2026-11-30 **T5 决策**（bevel+聚焦描边，链 API 故障后监工直接完成）：①Qt bevel 线的来源
+  链 = CE_PushButtonBevel→PE_PanelButtonCommand（QCommonStyle）→`qDrawShadePanel`
+  （qdrawutil.cpp L335，raised 顶/左 Light、底/右 Dark，lineWidth 1）；DTK 运行时合成线色
+  非表值，按探针剖面反推 α。②**gpui inset box-shadow 是唯一不占布局的 1px 内描边通道**：
+  必须带 `blur 1 + spread 1`（blur0/spread0 的 inset 线不渲染——SDF hole 与 bounds 重合
+  被裁），offset ±0.5px 决定顶/底；dark 侧 α 与 light 不对称（0.13/0.10 vs 0.05/0.055），
+  白线在深底上感知更灵敏。③聚焦 ring：gpui-component FOCUS_RING_WIDTH/OPACITY 是私有
+  const，外部只能改 ring 色——α0.9 近似 2px 实边观感；真 2px 仅自绘面板可做（edits.rs）。
+  顺带：非 inset drop shadow 在按钮上会画到元素外（y164/201 灰边），inset 是正确通道。
+
+- 2026-11-30 **第三轮启动**：范围 = known-issues 在册三项 + T37/T38 遗留两项 + DSearchEdit
+  动画；T6 全量收尾压轴。**每任务完成即 git commit（第二轮链上会话漏提交 6 次，监工代提
+  已成惯例——本轮把「完成即提交」写进任务验收纪律）。** archive 归档第二轮于 5dc93da。
+- 2026-11-30 **T1 结论**：T59 曾把紧凑消息 46 vs 42 归因于「Qt label 用紧致 bbox」，
+  t62 实测**推翻**——Qt 紧凑 label 仍是行高 24；真因是紧凑布局边距 6（非 8）、间距 2
+  （非 5）、动作按钮 88×28（非 24 高），且 `CT_FloatingWidget` 高要
+  `max(2×radius=36, 内容高)`。旧 gallery 缺这三项且未做 2r 下限 → 46。已按真值修
+  `widgets/src/floating.rs`（`message_padding_for`/`message_spacing_for` 随模式、
+  动作按钮用 `push_button_height`、卡高补 clamp）。紧凑临时常驻实测
+  **218×42 / 474×46**，普通页截图逐像素 0 差。t62 探针入库
+  `tools/probe/t62_message_mode.cpp`。
+- 2026-11-30 **T2 结论**：DSpinBox 的 stepper 不是 QCommonStyle 的「右侧竖排」
+  （源码公式），运行时是 chameleon 覆写的横向双钮——以 t63 探针 `subControlRect`
+  为准（普通编辑 223 + 上钮 (235,0,37×37) + 下钮 (282,0,37×37)；视觉方钮外扩 1px
+  = 38×38，紧凑 32×32；间隙恒 13/10）。方钮不是 Suggest 色：`PE_PanelButtonBevel`
+  raised = `Light→Dark` 垂直渐变 + `FrameBorder` 1px 描边；caret 也不是 go-up
+  主题图标（中性灰），是 DStyle `drawArrowElement` 的两条 1px 斜线（V 半宽 5/4、
+  高=半宽）。gpui-kit NumberInput 无法重排，改用自绘 `SpinBox` 并直接读写
+  `InputState`（`value`/`set_value` 均为公开 API，原「无公开 API」结论是 T38 时
+  只看 gpui-kit 包装层的误判）。t63 探针入库 `tools/probe/t63_spinbox.cpp`。
+- 2026-11-30 **T3 结论**：横向滚动条的真实情况是「几何对、绘制错」——本机
+  chameleon 6.7.47 的 `SC_ScrollBarSlider` 返回正确横向 subrect（320 条
+  range 880/page 320 → 85×16，位置 0/118/235），但 `CE_ScrollBarSlider` 的
+  横向分支走竖直线程（只画中点到右缘的半长、cross 轴 12px），不能当像素 oracle。
+  实现按 6.7.52 源码镜像不变：沿轴共用 `handle_length/offset`（内缩 2）、cross
+  `strip−2−thickness`（贴底 2px）、厚度 6/8、圆角=厚/2。T3 的交付是「证据 +
+  可见性 + 回归锁定」：t64 探针入库、ScrollBar 页右侧新增 220×16 横向三态陈列
+  （进入 oracle 亮暗 golden）、`horizontal_handle_rect_mirrors_cross_axis`
+  直值测试（50/20/中点/满槽）。
+
+- 2026-11-30 **T4 结论**：DSearchEdit 的图标不是 bloom XDG `search`（20px 盒内字形
+  仅 12px），而是 dtkgui 内置 `search_indicator_20px.svg`（translate 2、环 R6.6/5.4、
+  柄 1.2）——内置 SVG 以 WindowText 着色光栅化后与 Qt 墨迹逐列相同。空闲布局是
+  「iconWidget（20+6+文本+**12/dpr 尾距**）整体居中」→ 视觉左偏 6px；聚焦动画终点
+  x=10 是 iconWidget 位置，动画结束后 action 图标实际落在 x=3、文本左缘 30。本机
+  HasAnimations=0，Qt 无动画像素 oracle，动画按源码 200ms OutCubic 实现并用 60fps
+  x11grab 逐帧验证（127→103→80→62→47→36→10）。清除钮用内置 edit-clear_30px
+  SVG（亮白圆/暗渐变圆）缩 20px，点击复刻 `_q_clearFocus`（清文本+失焦回居中）。
+  聚焦 ring 的 2px 实边差仍归 T5（T38 在册）。t65/t4_live/t4_anim 入库。
 
 ## 接力索引
-- 会话账本：`.relay/state.json`
-- 交接文档：`.relay/journal/HANDOFF-*.md`（以最新为准）
-- 参考源码：`.reference/{dtkwidget,dtkgui,dtkdeclarative,ely-gpui-components}` + `.reference/dtk6widget-examples-extract/`（Qt collections 二进制）+ `~/work/repo/dde/dtkcore`（DCI 容器）
-- 约定：`.relay/` 建议纳入版本库（团队接力）；个人项目可自行 gitignore。
+
+- 会话账本：`.relay/state.json`；交接：`.relay/journal/HANDOFF-*.md`（最新为准）
+- 归档：`.relay/archive/{2026-11-29,2026-11-30}-plan/`
+- 参考源码：`.reference/{dtkwidget,dtkgui}` + `~/work/repo/dde/dde-tray-loader/qtbase-opensource-src-5.15.8/`
+
+## 当前焦点（2026-11-30 会话 #51）
+
+M1 完成（T1/T2/T3）+ M2 首项 T4 完成：T4 自绘 DSearchEdit（空闲组居中/聚焦
+200ms OutCubic/内置 search_indicator + edit-clear SVG），对 t65 Qt grab 空闲
+亮/暗/紧凑 meanΔ 0.43/0.53/0.51、聚焦图标 1.87，60fps 实测滑行动画；
+`cargo test --workspace` 353 绿，Edit 亮暗 golden 重截，click_tour Edit ok。
+下一任务 T5（按钮 bevel 1px 顶/底 shade + 聚焦 2px 实边，T37/T38 遗留）；T6 压轴。

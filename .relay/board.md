@@ -1,48 +1,34 @@
 # 看板：dtk-gpui
 
 - 状态：active · 阶段：execute
-- 当前里程碑：M0
-- 任务进度：1/29 done（3%）
+- 当前里程碑：M10
+- 任务进度：4/6 done（66%）
 - 门禁：proposal approved · plan approved
-- 心跳：2m 前 · 渲染：2026-11-28 21:53:38
+- 心跳：6s 前 · 渲染：2026-11-30 07:12:55
 
 ## 任务
 
 | ID | 任务 | 状态 | 里程碑 | 认领 | 尝试 | 审计 |
 |----|------|------|--------|------|------|------|
-| T1 | git init 并搭建 cargo workspace 骨架：根 Cargo.toml members theme/icons/widgets/gallery + 根 facade crate（dtk-gpui，src/lib.rs re-export 三库）；gpui-kit 0.11.0 依赖到位 | done | M0 | - | 1 | none |
-| T2 | theme：实现 DTK 颜色系统——四张色表（dguiapplicationhelper.cpp L793-867 全值）、Disabled/Inactive 派生规则、toColorType(阈值191)、adjustColor/blendColor、DtkPalette Global(11 扩展角色)、gpui-kit Theme JSON 映射、set_palette_type 浅深切换 | todo | M0 | - | 0 | none |
-| T3 | tools/oracle.sh：Qt collections 截图管线——启动/定位窗口(wmctrl+xdotool)/scrot 截图存 golden/<page>.png，支持 --check 与 --all | todo | M0 | - | 0 | none |
-| T4 | gallery 壳：主窗口+侧边导航+DTitlebar 雏形+浅/深 DButtonBox 切换+16 页占位路由+--page/--screenshot 离屏截图参数 | todo | M0 | - | 0 | none |
-| T5 | icons：DCI 容器解析器（magic DCI/version/fileCount 3B LE/72B 节点树/symlink/list/dataRef）+ 对照 dtkcore ddcifile.cpp 的单测（用系统 bloom .dci 验证） | todo | M1 | - | 0 | none |
-| T6 | icons：DCI 包内布局与匹配——/<size>/<mode.theme>/<scale>/ 树、层名属性链(prior/alpha8/Np/palette 8段)、matchIcon 权重 mode+2 theme+1、theme 不跨亮暗回退、HiDPI ceil(dpr) 层选择 | todo | M1 | - | 0 | none |
-| T7 | icons：渲染管线——webp 解码(含动图逐帧)、alpha8 灰度、DDciIconPalette 4 角色着色、adjustColor 层微调、系统 .dci 渲染像素冒烟测试 | todo | M1 | - | 0 | none |
-| T8 | icons：三级查找链+Icon::from_theme——dsg 用户级→系统级→built-in 兜底→XDG bloom SVG 兜底、XDG SVG ColorScheme 注入、结果全局缓存、亮暗主题联动 | todo | M1 | - | 0 | none |
-| T9 | gallery：图标矩阵页（系统图标陈列+亮暗对比+DCI palette 着色演示） | todo | M1 | - | 0 | none |
-| T10 | widgets：按钮族——DPushButton/DSuggestButton/DWarningButton/DIconButton(hover 放大动画)/DToolButton/DButtonBox(滑块动画)/DFloatingButton/DCommandLinkButton；generatedBrush 等价 hover/press 特征色 | todo | M2 | - | 0 | none |
-| T11 | widgets：输入族——DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit(编辑态)/DFileChooserEdit/DSpinBox/DTextEdit | todo | M2 | - | 0 | none |
-| T12 | widgets：选择器族——DSwitchButton(轨道24x20/30x24)/DCheckBox/DRadioButton/DSlider(横竖+刻度) | todo | M2 | - | 0 | none |
-| T13 | widgets：进度与加载——DProgressBar/DColoredProgressBar/DIndeterminateProgressBar/DSpinner(三尺寸) | todo | M2 | - | 0 | none |
-| T14 | widgets：容器与基础对话框——DFrame/DHorizontalLine/DVerticalLine/DDialog(宽380/圆角4/按钮 Normal-Warning-Recommend)/DInputDialog | todo | M2 | - | 0 | none |
-| T15 | widgets：DStyledItemDelegate 等价（三背景型 ClipCorner/Rounded/NoBackground+margins）+DListView+DBounceAnimation 回弹动画 | todo | M3 | - | 0 | none |
-| T16 | widgets：DBackgroundGroup/DGroupBox/DTreeView/DHeaderView | todo | M3 | - | 0 | none |
-| T17 | widgets：DScrollBar/DScrollArea DTK 定制样式 | todo | M3 | - | 0 | none |
-| T18 | widgets：DTabBar 基础（closable/movable/拖入反馈；跨窗拖拽 P2）+DImageViewer | todo | M3 | - | 0 | none |
-| T19 | widgets：DAlertControl——告警描边(DPalette TextWarning)+DTipLabel 浮层+定时消失动画，接入 DLineEdit/DSpinBox | todo | M4 | - | 0 | none |
-| T20 | widgets：DArrowRectangle(四向箭头/圆角/阴影)+DToolTip | todo | M4 | - | 0 | none |
-| T21 | widgets：DFloatingWidget/DFloatingMessage/DMessageManager(窗口顶部滑入) | todo | M4 | - | 0 | none |
-| T22 | widgets：DDrawer/DDrawerGroup/DHeaderLine/DSwitchLineExpand | todo | M4 | - | 0 | none |
-| T23 | widgets：DWaterProgress(水波)/DCircleProgress(可点击圆环)/DTickEffect(擦除特效) | todo | M4 | - | 0 | none |
-| T24 | widgets：DCrumbEdit/DKeySequenceEdit(快捷键录制)/DIpv4LineEdit(四段) | todo | M4 | - | 0 | none |
-| T25 | widgets：DMainWindow/DTitlebar 完整（菜单/内嵌控件/窗口三键绘制/全屏自动隐藏）+窗口壳(18px 圆角+客户端阴影边距, X11) | todo | M5 | - | 0 | none |
-| T26 | widgets：DAboutDialog/DLicenseDialog | todo | M5 | - | 0 | none |
-| T27 | widgets：DFileDialog | todo | M5 | - | 0 | none |
-| T28 | widgets：SizeMode 紧凑模式贯穿（DSizeModeHelper element 等价宏：圆角6/8 等全量取值切换）+HiDPI | todo | M5 | - | 0 | none |
-| T29 | 回归：16 页全量 oracle 对照生成 regression-report.md + README/使用文档（含图标使用说明） | todo | M5 | - | 0 | none |
+| T1 | 紧凑 FloatingMessage 高度校准（known-issues 在册）：oracle 探针紧凑模式消息真值（icon 30/按钮 36/内边距随 size_mode 收缩），修 widgets 消息布局 | done | M1 | - | 0 | none |
+| T2 | DSpinBox stepper 重排（known-issues 在册）：Qt 形态=编辑区 221+右侧独立 38×38 圆角方钮 caret-up/down 间隙 13/10、高 40；fork/包装 NumberInput 实现按钮排布与数值读写 | done | M1 | - | 0 | none |
+| T3 | 横向滚动条 golden 校准（known-issues 在册）：Qt 横向 ScrollBar 真值探针（槽/柄几何与纵向差异），修 widgets 滚动条横向路径 | done | M1 | - | 0 | none |
+| T4 | DSearchEdit 补全：空闲态图标+文本居中、聚焦 OutCubic 滑到 x=10 动画、前缀图标 20（PM_LineEditIconSize） | done | M2 | - | 0 | none |
+| T5 | 按钮 bevel 1px 顶/底 shade 描边 + 聚焦描边 2px 实边（T37/T38 遗留）：消除 Δ10-13 边缘差与 ring 宽度差 | todo | M2 | - | 4 | none |
+| T6 | 第三轮全量回归收尾+归档 | todo | M2 | - | 0 | none |
 
 ## 最近轮次
 
-（尚无执行记录）
+| 轮 | 时间 | 任务 | 退出 | 耗时(s) |
+|----|------|------|------|---------|
+| 1 | 2026-11-30T06:31:27+08:00 | - | 1 | 7.7 |
+| 2 | 2026-11-30T06:31:35+08:00 | - | 1 | 7.9 |
+| 3 | 2026-11-30T06:31:43+08:00 | - | 1 | 7.7 |
+| 4 | 2026-11-30T06:31:50+08:00 | - | 1 | 7.7 |
+| 1 | 2026-11-30T07:12:32+08:00 | T5 | 1 | 8 |
+| 2 | 2026-11-30T07:12:40+08:00 | T5 | 1 | 7.7 |
+| 3 | 2026-11-30T07:12:47+08:00 | T5 | 1 | 7.7 |
+| 4 | 2026-11-30T07:12:55+08:00 | T5 | 1 | 7.6 |
 
 ## 审计结论
 
@@ -50,4 +36,6 @@
 
 ## 会话
 
-（尚无会话登记）
+- #60 `sess_cd4fa35a-60b9-44d2-8f7e-478f7a682114` active 交接 -
+- #61 `sess_fc11df35-1603-4988-b5aa-3d847ab8e2ab` active 交接 -
+- #62 `sess_0018fc2e-f042-4663-ba23-1c59d040aae3` active 交接 -

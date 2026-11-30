@@ -1,76 +1,44 @@
 {
   "version": 2,
   "project": "dtk-gpui",
-  "created": "2026-11-28T21:45:08+08:00",
-  "updated": "2026-11-28T21:53:38+08:00",
+  "created": "2026-11-30T05:08:51+08:00",
+  "updated": "2026-11-30T07:13:05+08:00",
   "stage": "execute",
   "gates": {
     "proposal": "approved",
     "plan": "approved"
   },
   "constitution": ".relay/CONSTITUTION.md",
-  "spec": "",
+  "spec": ".relay/spec/known-issues-floatingmessage-dspinbox-st/",
   "budget": {
     "max_rounds": 40,
-    "max_restarts": 3
+    "max_restarts": 3,
+    "used_rounds": 13
   },
   "milestones": [
     {
-      "id": "M0",
-      "title": "骨架与主题管线",
-      "acceptance": "cargo check --workspace 通过；gallery 壳可运行、浅/深色切换生效；首页截图与 Qt collections 对照通过",
-      "status": "active"
-    },
-    {
       "id": "M1",
-      "title": "图标子系统（DCI + 三级查找链）",
-      "acceptance": "DCI 解析单测对照 dtkcore 行为通过；Icon::from_theme 渲染系统 bloom 图标（含亮暗两态）；gallery 图标矩阵页截图对照",
-      "status": "todo"
+      "title": "在册清单清偿",
+      "status": "done"
     },
     {
       "id": "M2",
-      "title": "P0 基础控件（约 20 个）",
-      "acceptance": "gallery Button/Edit/Slider/Spinner/ProgressBar 页截图对照通过",
-      "status": "todo"
-    },
-    {
-      "id": "M3",
-      "title": "列表与视图",
-      "acceptance": "gallery ListView/ScrollBar/Widget 页截图对照通过",
-      "status": "todo"
-    },
-    {
-      "id": "M4",
-      "title": "反馈与特效",
-      "acceptance": "gallery ToolTip/Dialog/Window 页对照通过",
-      "status": "todo"
-    },
-    {
-      "id": "M5",
-      "title": "应用层与收尾",
-      "acceptance": "16 页全回归对照通过 + README/使用文档",
-      "status": "todo"
+      "title": "像素遗留+收尾",
+      "status": "pending"
     }
   ],
   "tasks": [
     {
       "id": "T1",
-      "title": "git init 并搭建 cargo workspace 骨架：根 Cargo.toml members theme/icons/widgets/gallery + 根 facade crate（dtk-gpui，src/lib.rs re-export 三库）；gpui-kit 0.11.0 依赖到位",
-      "milestone": "M0",
+      "title": "紧凑 FloatingMessage 高度校准（known-issues 在册）：oracle 探针紧凑模式消息真值（icon 30/按钮 36/内边距随 size_mode 收缩），修 widgets 消息布局",
+      "milestone": "M1",
       "status": "done",
       "depends": [],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo check --workspace"
-      },
       "deliver": [
-        "Cargo.toml",
-        "src",
-        "theme",
-        "icons",
-        "widgets",
-        "gallery"
+        "widgets/src"
       ],
+      "verify": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Message && grep -qE \"^Message\\|[^|]*\\|pass\\|\" tools/regression-pages.tsv && bash tools/click_tour.sh --page Message",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T1/",
       "audit": {
         "status": "none",
@@ -78,31 +46,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 1,
       "claimed_by": null,
       "claimed_at": null,
-      "result": {
-        "exit": 0,
-        "tail": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.32s\n"
-      },
-      "created": "2026-11-28T21:47:56+08:00",
-      "updated": "2026-11-28T21:51:30+08:00"
+      "updated": "2026-11-30T05:11:37+08:00"
     },
     {
       "id": "T2",
-      "title": "theme：实现 DTK 颜色系统——四张色表（dguiapplicationhelper.cpp L793-867 全值）、Disabled/Inactive 派生规则、toColorType(阈值191)、adjustColor/blendColor、DtkPalette Global(11 扩展角色)、gpui-kit Theme JSON 映射、set_palette_type 浅深切换",
-      "milestone": "M0",
-      "status": "todo",
-      "depends": [
-        "T1"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p theme"
-      },
+      "title": "DSpinBox stepper 重排（known-issues 在册）：Qt 形态=编辑区 221+右侧独立 38×38 圆角方钮 caret-up/down 间隙 13/10、高 40；fork/包装 NumberInput 实现按钮排布与数值读写",
+      "milestone": "M1",
+      "status": "done",
+      "depends": [],
       "deliver": [
-        "theme"
+        "widgets/src/inputs.rs"
       ],
+      "verify": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Edit && grep -qE \"^Edit\\|[^|]*\\|pass\\|\" tools/regression-pages.tsv && bash tools/click_tour.sh --page Edit",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T2/",
       "audit": {
         "status": "none",
@@ -110,28 +68,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:56+08:00",
-      "updated": "2026-11-28T21:47:56+08:00"
+      "updated": "2026-11-30T05:26:07+08:00"
     },
     {
       "id": "T3",
-      "title": "tools/oracle.sh：Qt collections 截图管线——启动/定位窗口(wmctrl+xdotool)/scrot 截图存 golden/<page>.png，支持 --check 与 --all",
-      "milestone": "M0",
-      "status": "todo",
-      "depends": [
-        "T1"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "bash tools/oracle.sh --check"
-      },
+      "title": "横向滚动条 golden 校准（known-issues 在册）：Qt 横向 ScrollBar 真值探针（槽/柄几何与纵向差异），修 widgets 滚动条横向路径",
+      "milestone": "M1",
+      "status": "done",
+      "depends": [],
       "deliver": [
-        "tools"
+        "widgets/src"
       ],
+      "verify": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ScrollBar && grep -qE \"^ScrollBar\\|[^|]*\\|pass\\|\" tools/regression-pages.tsv && bash tools/click_tour.sh --page ScrollBar",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T3/",
       "audit": {
         "status": "none",
@@ -139,29 +90,21 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:56+08:00",
-      "updated": "2026-11-28T21:47:56+08:00"
+      "updated": "2026-11-30T05:50:23+08:00"
     },
     {
       "id": "T4",
-      "title": "gallery 壳：主窗口+侧边导航+DTitlebar 雏形+浅/深 DButtonBox 切换+16 页占位路由+--page/--screenshot 离屏截图参数",
-      "milestone": "M0",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T3"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo run -p gallery -- --screenshot /tmp/gallery-shell.png && test -s /tmp/gallery-shell.png"
-      },
+      "title": "DSearchEdit 补全：空闲态图标+文本居中、聚焦 OutCubic 滑到 x=10 动画、前缀图标 20（PM_LineEditIconSize）",
+      "milestone": "M2",
+      "status": "done",
+      "depends": [],
       "deliver": [
-        "gallery"
+        "widgets/src/inputs.rs"
       ],
+      "verify": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Edit && grep -qE \"^Edit\\|[^|]*\\|pass\\|\" tools/regression-pages.tsv && bash tools/click_tour.sh --page Edit",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T4/",
       "audit": {
         "status": "none",
@@ -169,28 +112,22 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
       "claimed_by": null,
       "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:56+08:00",
-      "updated": "2026-11-28T21:47:56+08:00"
+      "updated": "2026-11-30T05:57:01+08:00"
     },
     {
       "id": "T5",
-      "title": "icons：DCI 容器解析器（magic DCI/version/fileCount 3B LE/72B 节点树/symlink/list/dataRef）+ 对照 dtkcore ddcifile.cpp 的单测（用系统 bloom .dci 验证）",
-      "milestone": "M1",
-      "status": "todo",
-      "depends": [
-        "T1"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p icons dci"
-      },
+      "title": "按钮 bevel 1px 顶/底 shade 描边 + 聚焦描边 2px 实边（T37/T38 遗留）：消除 Δ10-13 边缘差与 ring 宽度差",
+      "milestone": "M2",
+      "status": "doing",
+      "depends": [],
       "deliver": [
-        "icons"
+        "widgets/src/buttons.rs",
+        "theme/src/theme_json.rs"
       ],
+      "verify": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Button && bash tools/click_tour.sh --page Button",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T5/",
       "audit": {
         "status": "none",
@@ -198,727 +135,39 @@
         "rounds": 0
       },
       "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:56+08:00",
-      "updated": "2026-11-28T21:47:56+08:00"
+      "claimed_by": "sess_6d24f17f-c64a-44a8-975b-466cdbd1c94e",
+      "claimed_at": "2026-11-30T07:13:05+08:00",
+      "updated": "2026-11-30T07:13:05+08:00",
+      "holder": null,
+      "lease": null,
+      "attempts": 4
     },
     {
       "id": "T6",
-      "title": "icons：DCI 包内布局与匹配——/<size>/<mode.theme>/<scale>/ 树、层名属性链(prior/alpha8/Np/palette 8段)、matchIcon 权重 mode+2 theme+1、theme 不跨亮暗回退、HiDPI ceil(dpr) 层选择",
-      "milestone": "M1",
+      "title": "第三轮全量回归收尾+归档",
+      "milestone": "M2",
       "status": "todo",
       "depends": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
         "T5"
       ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p icons match"
-      },
       "deliver": [
-        "icons/src"
+        "regression-report.md",
+        "README.md",
+        "tools/regression-known-issues.md"
       ],
+      "verify": "bash tools/oracle.sh --all && cargo test --workspace && ! grep -qE \"^[A-Za-z]+\\|collection\\|(placeholder|missing)\\|\" tools/regression-pages.tsv",
+      "notes": "",
       "cleanup": "rm -rf .relay/work/T6/",
       "audit": {
         "status": "none",
         "notes": "",
         "rounds": 0
       },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T7",
-      "title": "icons：渲染管线——webp 解码(含动图逐帧)、alpha8 灰度、DDciIconPalette 4 角色着色、adjustColor 层微调、系统 .dci 渲染像素冒烟测试",
-      "milestone": "M1",
-      "status": "todo",
-      "depends": [
-        "T6"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p icons render"
-      },
-      "deliver": [
-        "icons/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T7/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T8",
-      "title": "icons：三级查找链+Icon::from_theme——dsg 用户级→系统级→built-in 兜底→XDG bloom SVG 兜底、XDG SVG ColorScheme 注入、结果全局缓存、亮暗主题联动",
-      "milestone": "M1",
-      "status": "todo",
-      "depends": [
-        "T7",
-        "T2"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p icons"
-      },
-      "deliver": [
-        "icons/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T8/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T9",
-      "title": "gallery：图标矩阵页（系统图标陈列+亮暗对比+DCI palette 着色演示）",
-      "milestone": "M1",
-      "status": "todo",
-      "depends": [
-        "T8",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo run -p gallery -- --page icons --screenshot /tmp/g-icons.png && test -s /tmp/g-icons.png"
-      },
-      "deliver": [
-        "gallery/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T9/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T10",
-      "title": "widgets：按钮族——DPushButton/DSuggestButton/DWarningButton/DIconButton(hover 放大动画)/DToolButton/DButtonBox(滑块动画)/DFloatingButton/DCommandLinkButton；generatedBrush 等价 hover/press 特征色",
-      "milestone": "M2",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets buttons"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T10/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T11",
-      "title": "widgets：输入族——DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit(编辑态)/DFileChooserEdit/DSpinBox/DTextEdit",
-      "milestone": "M2",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets inputs"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T11/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T12",
-      "title": "widgets：选择器族——DSwitchButton(轨道24x20/30x24)/DCheckBox/DRadioButton/DSlider(横竖+刻度)",
-      "milestone": "M2",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets selectors"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T12/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T13",
-      "title": "widgets：进度与加载——DProgressBar/DColoredProgressBar/DIndeterminateProgressBar/DSpinner(三尺寸)",
-      "milestone": "M2",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets progress"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T13/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T14",
-      "title": "widgets：容器与基础对话框——DFrame/DHorizontalLine/DVerticalLine/DDialog(宽380/圆角4/按钮 Normal-Warning-Recommend)/DInputDialog",
-      "milestone": "M2",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets dialogs"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T14/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T15",
-      "title": "widgets：DStyledItemDelegate 等价（三背景型 ClipCorner/Rounded/NoBackground+margins）+DListView+DBounceAnimation 回弹动画",
-      "milestone": "M3",
-      "status": "todo",
-      "depends": [
-        "T2",
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets listview"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T15/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T16",
-      "title": "widgets：DBackgroundGroup/DGroupBox/DTreeView/DHeaderView",
-      "milestone": "M3",
-      "status": "todo",
-      "depends": [
-        "T15"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets tree"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T16/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T17",
-      "title": "widgets：DScrollBar/DScrollArea DTK 定制样式",
-      "milestone": "M3",
-      "status": "todo",
-      "depends": [
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets scroll"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T17/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T18",
-      "title": "widgets：DTabBar 基础（closable/movable/拖入反馈；跨窗拖拽 P2）+DImageViewer",
-      "milestone": "M3",
-      "status": "todo",
-      "depends": [
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets tabbar"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T18/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T19",
-      "title": "widgets：DAlertControl——告警描边(DPalette TextWarning)+DTipLabel 浮层+定时消失动画，接入 DLineEdit/DSpinBox",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T11"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets alert"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T19/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T20",
-      "title": "widgets：DArrowRectangle(四向箭头/圆角/阴影)+DToolTip",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets tooltip"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T20/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T21",
-      "title": "widgets：DFloatingWidget/DFloatingMessage/DMessageManager(窗口顶部滑入)",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T20"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets floating"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T21/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T22",
-      "title": "widgets：DDrawer/DDrawerGroup/DHeaderLine/DSwitchLineExpand",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T4"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets drawer"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T22/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T23",
-      "title": "widgets：DWaterProgress(水波)/DCircleProgress(可点击圆环)/DTickEffect(擦除特效)",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T13"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets effects"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T23/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T24",
-      "title": "widgets：DCrumbEdit/DKeySequenceEdit(快捷键录制)/DIpv4LineEdit(四段)",
-      "milestone": "M4",
-      "status": "todo",
-      "depends": [
-        "T11"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets edits"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T24/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T25",
-      "title": "widgets：DMainWindow/DTitlebar 完整（菜单/内嵌控件/窗口三键绘制/全屏自动隐藏）+窗口壳(18px 圆角+客户端阴影边距, X11)",
-      "milestone": "M5",
-      "status": "todo",
-      "depends": [
-        "T10",
-        "T14"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets window && cargo run -p gallery -- --screenshot /tmp/g-win.png && test -s /tmp/g-win.png"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T25/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T26",
-      "title": "widgets：DAboutDialog/DLicenseDialog",
-      "milestone": "M5",
-      "status": "todo",
-      "depends": [
-        "T14",
-        "T8"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets about"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T26/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T27",
-      "title": "widgets：DFileDialog",
-      "milestone": "M5",
-      "status": "todo",
-      "depends": [
-        "T14",
-        "T15"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets filedialog"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T27/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T28",
-      "title": "widgets：SizeMode 紧凑模式贯穿（DSizeModeHelper element 等价宏：圆角6/8 等全量取值切换）+HiDPI",
-      "milestone": "M5",
-      "status": "todo",
-      "depends": [
-        "T10",
-        "T11",
-        "T12",
-        "T15"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "cargo test -p widgets sizemode"
-      },
-      "deliver": [
-        "widgets/src"
-      ],
-      "cleanup": "rm -rf .relay/work/T28/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
-    },
-    {
-      "id": "T29",
-      "title": "回归：16 页全量 oracle 对照生成 regression-report.md + README/使用文档（含图标使用说明）",
-      "milestone": "M5",
-      "status": "todo",
-      "depends": [
-        "T25",
-        "T26",
-        "T27",
-        "T28",
-        "T9"
-      ],
-      "verify": {
-        "type": "shell",
-        "cmd": "bash tools/oracle.sh --all && test -s regression-report.md"
-      },
-      "deliver": [
-        "regression-report.md",
-        "README.md"
-      ],
-      "cleanup": "rm -rf .relay/work/T29/",
-      "audit": {
-        "status": "none",
-        "notes": "",
-        "rounds": 0
-      },
-      "crash_count": 0,
-      "attempts": 0,
-      "claimed_by": null,
-      "claimed_at": null,
-      "result": null,
-      "created": "2026-11-28T21:47:57+08:00",
-      "updated": "2026-11-28T21:47:57+08:00"
+      "crash_count": 0
     }
   ]
 }

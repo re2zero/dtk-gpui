@@ -1,0 +1,931 @@
+{
+  "version": 2,
+  "project": "dtk-gpui",
+  "created": "2026-11-29T09:31:28+08:00",
+  "updated": "2026-11-30T04:55:47+08:00",
+  "stage": "done",
+  "gates": {
+    "proposal": "approved",
+    "plan": "approved"
+  },
+  "constitution": ".relay/CONSTITUTION.md",
+  "spec": "",
+  "budget": {
+    "max_rounds": 40,
+    "max_restarts": 3,
+    "used_rounds": 20
+  },
+  "milestones": [
+    {
+      "id": "M6",
+      "title": "全局渲染质量与稳定性（锯齿修复 + 崩溃清零）",
+      "acceptance": "tools/edge_metrics.py --report --fail 通过（阈值按 golden 基线标定后固化）；tools/click_tour.sh --all 退出码 0 且无 panic",
+      "status": "done"
+    },
+    {
+      "id": "M7",
+      "title": "基础控件 1:1 校准（Button/Edit/Slider/ProgressBar/Spinner/Layout）",
+      "acceptance": "六页各任务 verify 通过（oracle 重截 + TSV pass + cargo test 绿 + click_tour 不崩）",
+      "status": "done"
+    },
+    {
+      "id": "M8",
+      "title": "视图与导航 1:1 校准（ListView/ScrollBar/Tree/TabBar/ImageViewer/RubberBand）",
+      "acceptance": "六页各任务 verify 通过",
+      "status": "done"
+    },
+    {
+      "id": "M9",
+      "title": "浮层反馈与对话框 1:1 校准（ToolTip/Dialog/Message/Drawer/Effects/Menu/Window/Widget/FileDialog）",
+      "acceptance": "九页各任务 verify 通过",
+      "status": "done"
+    },
+    {
+      "id": "M10",
+      "title": "图标/模式复核与全量收尾（Icons/SizeMode/LCDNumber + 全量回归 + 深色 + 文档）",
+      "acceptance": "oracle.sh --all 16/16 通过、0 占位 0 缺失；cargo test --workspace 全绿；README/regression-known-issues 更新；深色截图刷新",
+      "status": "done"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T35",
+      "title": "全局锯齿诊断与抗锯齿修复：新建 tools/edge_metrics.py 量化边缘平滑度（水平/垂直扫描统计硬跳变 vs 渐变过渡：相邻像素色差大且无中间过渡像素记为硬边；gallery 截图与 tools/golden 同页对比），按 golden 基线标定阈值并固化到脚本默认值；据此定位并修复锯齿源：1px 描边/浮雕像数坐标统一 +0.5px（T31/T33 已验证手法，全仓排查）、div border/quad 圆角、静态图 ScaledContents 非整数缩放采样、BoxShadow 硬边界、canvas Path 填充精度",
+      "milestone": "M6",
+      "status": "done",
+      "depends": [],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo build --workspace && python3 tools/edge_metrics.py --report --fail"
+      },
+      "deliver": [
+        "tools/edge_metrics.py",
+        "widgets/src",
+        "theme/src"
+      ],
+      "cleanup": "rm -rf .relay/work/T35/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 2,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T09:38:53+08:00"
+    },
+    {
+      "id": "T36",
+      "title": "gallery 交互崩溃清零：新建 tools/click_tour.sh 点击巡检（xdotool 遍历 25 页：每页点击全部可交互控件/双击/滚轮/右键，GUI 独占逐页执行；RUST_BACKTRACE=1 捕获 panic；--all 全量 / --page X 单页，发现崩溃退出非零并打印 panic 摘录），修复巡检发现的全部崩溃（重点排查：事件回调内 use_keyed_state 残留、unwrap/索引越界、动画 Entity 竞态、id 漂移、滚动+弹层坐标换算）",
+      "milestone": "M6",
+      "status": "done",
+      "depends": [
+        "T35"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "bash tools/click_tour.sh --all"
+      },
+      "deliver": [
+        "tools/click_tour.sh",
+        "widgets/src",
+        "gallery/src"
+      ],
+      "cleanup": "rm -rf .relay/work/T36/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T09:37:17+08:00"
+    },
+    {
+      "id": "T37",
+      "title": "Button 页逐控件校准（SOP 见 PLAN.md 方法论）：DPushButton/DSuggestButton/DWarningButton/DIconButton/DToolButton/DButtonBox/DFloatingButton/DCommandLinkButton 八变体逐个 C++ oracle 取各状态真值（normal/hover/press/disabled × 亮暗：generatedBrush 特征色、圆角 6/8、36px 高、IconButton hover 放大动画帧），与当前实现逐像素 diff 修复；顺带修复本页巡检崩溃",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Button && grep -qE '^Button\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Button"
+      },
+      "deliver": [
+        "widgets/src/buttons.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T37/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T10:27:55+08:00"
+    },
+    {
+      "id": "T38",
+      "title": "Edit 页逐控件校准：DLineEdit/DPasswordEdit(显隐眼)/DSearchEdit/DFileChooserEdit/DSpinBox/DTextEdit/告警描边+DTipLabel 浮层，各状态 oracle 真值 diff 修复（Button 底 #E5E5E5、聚焦 2px Highlight 且内容不位移、36px 高、图标 18/24）",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Edit && grep -qE '^Edit\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Edit"
+      },
+      "deliver": [
+        "widgets/src/edits.rs",
+        "widgets/src/inputs.rs",
+        "widgets/src/alert.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T38/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T11:49:01+08:00"
+    },
+    {
+      "id": "T39",
+      "title": "Slider 页逐控件校准：DSwitchButton(轨道 50×24/30×24)、DCheckBox/DRadioButton(16px 勾/点几何与线宽)、DSlider(槽高 4；已知差异重点修：柄从 gpui-kit 圆点改为 DTK 带描边圆形 handle 16×20/20×24、刻度)，各状态 oracle diff",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Slider && grep -qE '^Slider\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Slider"
+      },
+      "deliver": [
+        "widgets/src/selectors.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T39/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T12:15:50+08:00"
+    },
+    {
+      "id": "T40",
+      "title": "ProgressBar 页逐控件校准：0/45/62/100 四态 + 格式文本 + DColoredProgressBar 四色，条厚 8、圆角、轨道底色、文本位置 oracle diff",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ProgressBar && grep -qE '^ProgressBar\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page ProgressBar"
+      },
+      "deliver": [
+        "widgets/src/progress.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T40/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T13:11:26+08:00"
+    },
+    {
+      "id": "T41",
+      "title": "Spinner 页逐控件校准：DSpinner 16/32/48（弧线起止角/线宽/转速）+ DIndeterminateProgressBar 300×35 speed 150，动画平滑度与 AA oracle diff",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Spinner && grep -qE '^Spinner\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Spinner"
+      },
+      "deliver": [
+        "widgets/src/progress.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T41/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "ok",
+        "tail": "本地验收绿（cargo test 313 + oracle Spinner + TSV pass + click_tour ok）；relay runner verify 因无 GUI 超时，手动 done"
+      },
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T13:41:58+08:00"
+    },
+    {
+      "id": "T42",
+      "title": "Layout 页逐控件校准：DFrame 圆角 8/6 与直角变体、DHorizontalLine/DVerticalLine 1px（10% 前景）、布局间距 10，oracle diff",
+      "milestone": "M7",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Layout && grep -qE '^Layout\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Layout"
+      },
+      "deliver": [
+        "widgets/src/dialogs.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T42/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T14:13:40+08:00"
+    },
+    {
+      "id": "T43",
+      "title": "ListView 页逐控件校准：DStyledItemDelegate 三背景型 ClipCorner/Rounded/NoBackground、选中/hover 行背景、行高 40、DBounceAnimation 回弹，oracle diff",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ListView && grep -qE '^ListView\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page ListView"
+      },
+      "deliver": [
+        "widgets/src/listview.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T43/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T14:40:38+08:00"
+    },
+    {
+      "id": "T44",
+      "title": "ScrollBar 页逐控件校准：手柄 2px/hover 4px、圆角 4、浅/深/滚动中三态、轨道透明底，oracle diff",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ScrollBar && grep -qE '^ScrollBar\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page ScrollBar"
+      },
+      "deliver": [
+        "widgets/src/scrollbar.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T44/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T15:19:44+08:00"
+    },
+    {
+      "id": "T45",
+      "title": "Tree 页逐控件校准：DTreeView 三态行背景圆角 8、DHeaderView 排序箭头/分区、DGroupBox 标题/边框、DBackgroundGroup 圆角裁切，oracle diff",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Tree && grep -qE '^Tree\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Tree"
+      },
+      "deliver": [
+        "widgets/src/treeview.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T45/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:17+08:00",
+      "updated": "2026-11-29T16:53:37+08:00"
+    },
+    {
+      "id": "T46",
+      "title": "TabBar 页逐控件校准：条高 40/命中 36、圆角 8/6、closable 关闭钮 22 槽/movable 拖拽/添加钮 36/flash 圈，oracle diff",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages TabBar && grep -qE '^TabBar\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page TabBar"
+      },
+      "deliver": [
+        "widgets/src/tabbar.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T46/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T16:15:17+08:00"
+    },
+    {
+      "id": "T47",
+      "title": "ImageViewer 页逐控件校准：缩放采样质量（1.2^ 步进锚点不动）、旋转/裁剪后画质、工具按钮态，oracle diff",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ImageViewer && grep -qE '^ImageViewer\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page ImageViewer"
+      },
+      "deliver": [
+        "widgets/src/imageviewer.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T47/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 4,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T18:02:41+08:00"
+    },
+    {
+      "id": "T48",
+      "title": "RubberBand 页逐控件校准：1px accent 30% 描边半像素对齐复核（单行 0.30α vs oracle 0.28α+余晖）、拖拽 normalized 几何、与 golden 静态图对照",
+      "milestone": "M8",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages RubberBand && grep -qE '^RubberBand\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page RubberBand"
+      },
+      "deliver": [
+        "gallery/src/main.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T48/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T17:26:53+08:00"
+    },
+    {
+      "id": "T49",
+      "title": "ToolTip 页逐控件校准：DArrowRectangle 四向箭头 12×8/16×16、圆角箭头 40×24 贝塞尔、圆角 8/6、1px 描边、分层阴影平滑度，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages ToolTip && grep -qE '^ToolTip\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page ToolTip"
+      },
+      "deliver": [
+        "widgets/src/tooltip.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T49/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T18:08:38+08:00"
+    },
+    {
+      "id": "T50",
+      "title": "Dialog 页逐控件校准：DDialog 380 宽/圆角 4/按钮 Normal-Warning-Recommend 色序与 28px 高、DInputDialog、About/License 0.75/0.8 预览排版，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Dialog && grep -qE '^Dialog\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Dialog"
+      },
+      "deliver": [
+        "widgets/src/dialogs.rs",
+        "widgets/src/about.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T50/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T18:41:19+08:00"
+    },
+    {
+      "id": "T51",
+      "title": "Message 页逐控件校准：DFloatingWidget 圆角 18/阴影 blur 校准、DFloatingMessage 图标 30/关闭圆钮 32、滑入动画 opacity/尺寸曲线，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Message && grep -qE '^Message\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Message"
+      },
+      "deliver": [
+        "widgets/src/floating.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T51/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T19:19:24+08:00"
+    },
+    {
+      "id": "T52",
+      "title": "Drawer 页逐控件校准：DHeaderLine 30/38、DDrawer 分隔线 3px 10% 前景、DSwitchLineExpand/DArrowLineDrawer、展开动画 InQuad、互斥组，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Drawer && grep -qE '^Drawer\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Drawer"
+      },
+      "deliver": [
+        "widgets/src/drawer.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T52/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T19:53:56+08:00"
+    },
+    {
+      "id": "T53",
+      "title": "Effects 页逐控件校准：DCircleProgress 圆环 QRect 怪癖几何/点击 +10、DWaterProgress 波形/气泡/投影 blur4、DTickEffect 快照位移平滑，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Effects && grep -qE '^Effects\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Effects"
+      },
+      "deliver": [
+        "widgets/src/effects.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T53/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T20:39:13+08:00"
+    },
+    {
+      "id": "T54",
+      "title": "Menu 页逐控件校准：右键 DMenu 面板（radius 8、1px 8% 边框、项高 32、hover Highlight 白字、分隔线 2px、子菜单箭头 4×9）、悬停描边动画 alpha 曲线、四卡静态图采样，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Menu && grep -qE '^Menu\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Menu"
+      },
+      "deliver": [
+        "gallery/src/main.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T54/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T22:55:47+08:00"
+    },
+    {
+      "id": "T55",
+      "title": "Window 页逐控件校准：DTitlebar 50/三键 DCI 字形/hover 10% 叠层、侧边栏、窗口壳 18 圆角 + 阴影边距、QMenu 面板、DShadowLine 渐变，oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Window && grep -qE '^Window\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Window"
+      },
+      "deliver": [
+        "widgets/src/window.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T55/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-29T23:14:21+08:00"
+    },
+    {
+      "id": "T56",
+      "title": "Widget 页逐控件校准：DCalendarWidget 391 全要素（导航 58/周标题 40/日期行 40/今日 38 圆点/周末 accent）与 golden 逐像素复核、弹层菜单",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Widget && grep -qE '^Widget\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Widget"
+      },
+      "deliver": [
+        "gallery/src/main.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T56/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T00:32:29+08:00"
+    },
+    {
+      "id": "T57",
+      "title": "FileDialog 页逐控件校准：工具条 58/侧栏 11 项 42 行高/内容卡片 197.5×194/页脚滑杆（0.72 预览对齐 DFileDialog_2），oracle diff",
+      "milestone": "M9",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages FileDialog && grep -qE '^FileDialog\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page FileDialog"
+      },
+      "deliver": [
+        "widgets/src/filedialog.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T57/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 1,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": {
+        "exit": "timeout",
+        "tail": "验收超时（>600s）"
+      },
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T01:53:14+08:00"
+    },
+    {
+      "id": "T58",
+      "title": "Icons 页复核：DCI 渲染 AA（webp 缩放采样）、palette 4 角色着色、亮暗两态、XDG SVG 兜底染色",
+      "milestone": "M10",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages Icons && grep -qE '^Icons\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page Icons"
+      },
+      "deliver": [
+        "icons/src",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T58/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T03:02:07+08:00"
+    },
+    {
+      "id": "T59",
+      "title": "SizeMode 页复核：紧凑模式贯穿真值表（frame radius 6/8、button 24/36、switch 24×20/30×24 等全表）+ HiDPI 读数",
+      "milestone": "M10",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages SizeMode && grep -qE '^SizeMode\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page SizeMode"
+      },
+      "deliver": [
+        "widgets/src/sizemode.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T59/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T03:32:24+08:00"
+    },
+    {
+      "id": "T60",
+      "title": "LCDNumber AA 复核：七段斜边 AA（现 mean Δ1.7/255、>40 像素 33/3477 集中斜边）目标 mean Δ≤1.0 且 >40 像素≤10；浮雕线 +0.5px 对齐复核",
+      "milestone": "M10",
+      "status": "done",
+      "depends": [
+        "T35",
+        "T36"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "cargo test --workspace && bash tools/oracle.sh --gallery --pages LCDNumber && grep -qE '^LCDNumber\\|[^|]*\\|pass\\|' tools/regression-pages.tsv && bash tools/click_tour.sh --page LCDNumber"
+      },
+      "deliver": [
+        "gallery/src/main.rs",
+        "tools/regression-pages.tsv"
+      ],
+      "cleanup": "rm -rf .relay/work/T60/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T04:07:12+08:00"
+    },
+    {
+      "id": "T61",
+      "title": "全量回归收尾：oracle.sh --all 16/16 通过 0 占位 0 缺失、cargo test --workspace 全绿、深色全套（regression-shots/dark + 各页 --dark 抽查）、README 与 regression-known-issues 更新（关闭本轮已消解条目）、交接",
+      "milestone": "M10",
+      "status": "done",
+      "depends": [
+        "T37",
+        "T38",
+        "T39",
+        "T40",
+        "T41",
+        "T42",
+        "T43",
+        "T44",
+        "T45",
+        "T46",
+        "T47",
+        "T48",
+        "T49",
+        "T50",
+        "T51",
+        "T52",
+        "T53",
+        "T54",
+        "T55",
+        "T56",
+        "T57",
+        "T58",
+        "T59",
+        "T60"
+      ],
+      "verify": {
+        "type": "shell",
+        "cmd": "bash tools/oracle.sh --all && cargo test --workspace && ! grep -qE '^[A-Za-z]+\\|collection\\|(placeholder|missing)\\|' tools/regression-pages.tsv"
+      },
+      "deliver": [
+        "regression-report.md",
+        "README.md",
+        "tools/regression-known-issues.md"
+      ],
+      "cleanup": "rm -rf .relay/work/T61/",
+      "audit": {
+        "status": "none",
+        "notes": "",
+        "rounds": 0
+      },
+      "crash_count": 0,
+      "attempts": 0,
+      "claimed_by": null,
+      "claimed_at": null,
+      "result": null,
+      "created": "2026-11-29T09:37:18+08:00",
+      "updated": "2026-11-30T04:34:41+08:00"
+    }
+  ]
+}

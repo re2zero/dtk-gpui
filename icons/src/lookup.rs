@@ -1,0 +1,695 @@
+//! 图标查找链与 `DtkIcon` 元素。
+//!
+//! 对照 `dtkgui/src/util/dicontheme.cpp`：
+//! - DCI 路径序：`$XDG_DATA_HOME/dsg/icons`（默认 `~/.local/share/dsg/icons`）→
+//!   `$DSG_DATA_DIRS`（空则 `/usr/share/dsg`）每项拼 `/icons`
+//! - 名字降级：`<theme>/<组>/<name>.dci` → `<theme>/<name>.dci`（去组）→
+//!   `<name>.dci`（去主题）→ built-in 兜底
+//! - XDG 兜底：`/usr/share/icons/<theme>` → `hicolor` → `/usr/share/pixmaps`
+//!
+//! 渲染策略：
+//! - DCI：IconSet 匹配 + 图层合成（prior 顺序）→ `img(RenderImage)`
+//! - SVG：`svg().data(bytes)` 单色染色（跟随文本色）
+//! - PNG：解码后 `img(RenderImage)`
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use gpui_kit::{
+    div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString,
+    Styled as _, StyledImage as _, Window,
+};
+use image::Frame;
+use theme::{ActiveDtkTheme as _, DtkColor};
+
+use crate::dci::{DciError, DciFile};
+use crate::layout::{DciTheme, IconSet, Mode, ScalableLayer};
+use crate::render::{paint_layer, DciIconPalette};
+
+// ---------- 路径表（getDciThemePaths 等价） ----------
+
+pub fn user_dci_theme_path() -> PathBuf {
+    let xdg = std::env::var("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            let home = std::env::var("HOME").unwrap_or_default();
+            PathBuf::from(home).join(".local/share")
+        });
+    xdg.join("dsg/icons")
+}
+
+pub fn system_dci_theme_paths() -> Vec<PathBuf> {
+    match std::env::var("DSG_DATA_DIRS") {
+        Ok(dirs) if !dirs.is_empty() => dirs
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|d| PathBuf::from(d).join("icons"))
+            .collect(),
+        _ => vec![PathBuf::from("/usr/share/dsg/icons")],
+    }
+}
+
+/// `getDciThemePaths`：用户级 → 系统级（去重）。应用内 `:/dsg/icons` 资源路径
+/// 由应用以 [`built_in_dci_path`] 注入（Rust 无 qrc，默认 None）。
+pub fn dci_theme_paths(built_in: Option<&Path>) -> Vec<PathBuf> {
+    let user = user_dci_theme_path();
+    let mut paths = vec![user.clone()];
+    for p in system_dci_theme_paths() {
+        if p != user {
+            paths.push(p);
+        }
+    }
+    if let Some(b) = built_in {
+        paths.push(b.to_path_buf());
+    }
+    paths
+}
+
+/// 亮暗对应的图标主题名（DPlatformTheme `Net/IconThemeName` 的默认值）。
+pub fn icon_theme_name(dark: bool) -> &'static str {
+    if dark {
+        "bloom-dark"
+    } else {
+        "bloom"
+    }
+}
+
+fn find_dci_from_path(icon_name: &str, theme: Option<&str>, base: &Path) -> Option<PathBuf> {
+    if icon_name.is_empty() {
+        return None;
+    }
+    let theme_path = match theme {
+        Some(t) => {
+            let p = base.join(t);
+            if !p.is_dir() {
+                return None; // C++：主题目录不存在直接跳过
+            }
+            p
+        }
+        None => base.to_path_buf(),
+    };
+    let icon_path = theme_path.join(format!("{icon_name}.dci"));
+    if icon_path.is_file() {
+        Some(icon_path)
+    } else {
+        None
+    }
+}
+
+/// `findDciIconFile`：完整降级链。
+pub fn find_dci_icon_file(icon_name: &str, theme: &str) -> Option<PathBuf> {
+    // 合法性（C++：拒绝绝对路径/结尾斜杠/..）
+    if icon_name.is_empty()
+        || icon_name.starts_with('/')
+        || icon_name.ends_with('/')
+        || icon_name.contains("..")
+    {
+        return None;
+    }
+    // 组名：`org.deepin.app/accounts` → 组 org.deepin.app，名 accounts
+    let (group, base_name) = match icon_name.split_once('/') {
+        Some((g, n)) if !g.is_empty() && !n.is_empty() => (Some(g), n),
+        _ => (None, icon_name),
+    };
+
+    let paths = dci_theme_paths(built_in_dci_path().as_deref());
+
+    // 1) 主题 + 组名
+    if let Some(g) = group {
+        for base in &paths {
+            if let Some(p) = find_dci_from_path(&format!("{g}/{base_name}"), Some(theme), base) {
+                return Some(p);
+            }
+        }
+    }
+    // 2) 主题 + 去组
+    for base in &paths {
+        if let Some(p) = find_dci_from_path(base_name, Some(theme), base) {
+            return Some(p);
+        }
+    }
+    // 3) 无主题
+    for base in &paths {
+        if let Some(p) = find_dci_from_path(base_name, None, base) {
+            return Some(p);
+        }
+    }
+    // 4) built-in 兜底（默认 None → 直接失败）
+    None
+}
+
+/// 应用内 built-in DCI 目录（Rust 无 qrc；可在启动时设置）。
+static BUILT_IN_DCI_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+
+pub fn set_built_in_dci_path(path: Option<PathBuf>) {
+    let _ = BUILT_IN_DCI_PATH.set(path);
+}
+
+fn built_in_dci_path() -> Option<PathBuf> {
+    BUILT_IN_DCI_PATH.get().cloned().flatten()
+}
+
+// ---------- XDG 兜底（findQIcon 的 XdgIconProxyEngine 等价物的路径层） ----------
+
+const XDG_CONTEXTS: [&str; 9] = [
+    "actions", "apps", "devices", "emblems", "mimetypes", "places", "status", "panel", "categories",
+];
+
+/// XDG 图标查找：`<theme>/<context>/<size>/<name>.svg|.png`，
+/// 主题缺失回退 hicolor；size 目录取 ≥ 期望的最小值，否则最大。
+/// 解析 XDG 主题的 Inherits 链（含自身，去重，深度上限 8；解析失败只含自身）。
+fn xdg_theme_inherits(theme: &str) -> Vec<String> {
+    let mut chain = vec![theme.to_string()];
+    let mut current = theme.to_string();
+    for _ in 0..8 {
+        let index = PathBuf::from("/usr/share/icons").join(&current).join("index.theme");
+        let Ok(content) = std::fs::read_to_string(&index) else {
+            break;
+        };
+        // index.theme: [Icon Theme] 段内 Inherits=a,b（简易行解析足够）
+        let mut in_header = false;
+        let mut next = None;
+        for line in content.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_header = line == "[Icon Theme]";
+                continue;
+            }
+            if in_header {
+                if let Some(v) = line.strip_prefix("Inherits=") {
+                    next = Some(v.to_string());
+                    break;
+                }
+            }
+        }
+        let next = next.map(|l| {
+            l.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        });
+        let Some(parents) = next else { break };
+        let mut advanced = false;
+        for parent in parents {
+            if !chain.contains(&parent) {
+                chain.push(parent.clone());
+                current = parent;
+                advanced = true;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+    chain
+}
+
+pub fn find_xdg_icon(icon_name: &str, theme: &str, size_pref: u32) -> Option<PathBuf> {
+    // XDG 图标主题规范：按 Inherits 继承链查找，最后回退 hicolor
+    // （bloom-dark Inherits=bloom,bloom-classic；Qt/DTK 同样逐级回退）
+    let mut chain = xdg_theme_inherits(theme);
+    chain.push("hicolor".to_string());
+    for t in chain {
+        for context in XDG_CONTEXTS {
+            let ctx_dir = PathBuf::from("/usr/share/icons").join(&t).join(context);
+            if !ctx_dir.is_dir() {
+                continue;
+            }
+            let mut sizes: Vec<(u32, PathBuf)> = std::fs::read_dir(&ctx_dir)
+                .ok()?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    name.parse::<u32>().ok().map(|v| (v, e.path()))
+                })
+                .collect();
+            // XDG/Qt 语义：先查 ≥ 期望尺寸的目录（由小到大），再查更小的（由大到小）
+            sizes.sort_by_key(|(v, _)| *v);
+            let mut ordered: Vec<PathBuf> = sizes
+                .iter()
+                .filter(|(v, _)| *v >= size_pref)
+                .map(|(_, p)| p.clone())
+                .collect();
+            ordered.extend(
+                sizes
+                    .iter()
+                    .rev()
+                    .filter(|(v, _)| *v < size_pref)
+                    .map(|(_, p)| p.clone()),
+            );
+            for dir in ordered {
+                for ext in ["svg", "png"] {
+                    let p = dir.join(format!("{icon_name}.{ext}"));
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    // pixmaps 兜底
+    let p = PathBuf::from("/usr/share/pixmaps").join(format!("{icon_name}.png"));
+    if p.is_file() {
+        return Some(p);
+    }
+    None
+}
+
+// ---------- 解析结果与缓存 ----------
+
+#[derive(Clone, Debug)]
+pub enum ResolvedIcon {
+    Dci(PathBuf),
+    Svg { path: PathBuf, bytes: Arc<Vec<u8>> },
+    Png { path: PathBuf, bytes: Arc<Vec<u8>> },
+}
+
+impl ResolvedIcon {
+    pub fn resolve(icon_name: &str, theme: &str, size_pref: u32) -> Option<Self> {
+        if let Some(path) = find_dci_icon_file(icon_name, theme) {
+            return Some(Self::Dci(path));
+        }
+        if let Some(path) = find_xdg_icon(icon_name, theme, size_pref) {
+            let bytes = std::fs::read(&path).ok()?;
+            let bytes = Arc::new(bytes);
+            return Some(match path.extension().and_then(|e| e.to_str()) {
+                Some("svg") => Self::Svg { path, bytes },
+                _ => Self::Png { path, bytes },
+            });
+        }
+        None
+    }
+}
+
+/// 全局状态：主题名 + 三级缓存（解析结果 / DCI 图标集 / 文件字节）。
+pub struct DtkIconState {
+    pub theme_light: SharedString,
+    pub theme_dark: SharedString,
+    resolved: Mutex<HashMap<(String, String, u32), Option<Arc<ResolvedIcon>>>>,
+    icon_sets: Mutex<HashMap<PathBuf, Result<Arc<IconSet>, Arc<String>>>>,
+    file_bytes: Mutex<HashMap<PathBuf, Option<Arc<Vec<u8>>>>>,
+}
+
+impl Global for DtkIconState {}
+
+impl DtkIconState {
+    pub fn init(cx: &mut App) {
+        cx.set_global(Self {
+            theme_light: SharedString::from(icon_theme_name(false)),
+            theme_dark: SharedString::from(icon_theme_name(true)),
+            resolved: Mutex::new(HashMap::new()),
+            icon_sets: Mutex::new(HashMap::new()),
+            file_bytes: Mutex::new(HashMap::new()),
+        });
+    }
+
+    /// 覆盖亮暗主题名（跟随 DConfig / 窗口属性时由应用层调用）。
+    pub fn set_icon_theme(cx: &mut App, light: &str, dark: &str) {
+        let g = cx.global_mut::<Self>();
+        g.theme_light = SharedString::from(light);
+        g.theme_dark = SharedString::from(dark);
+        g.resolved.lock().unwrap().clear();
+    }
+
+    fn resolved(&self, name: &str, theme: &str, size: u32) -> Option<Arc<ResolvedIcon>> {
+        let key = (name.to_string(), theme.to_string(), size);
+        let mut cache = self.resolved.lock().unwrap();
+        cache
+            .entry(key)
+            .or_insert_with(|| ResolvedIcon::resolve(name, theme, size).map(Arc::new))
+            .clone()
+    }
+
+    fn icon_set(&self, path: &Path) -> Result<Arc<IconSet>, Arc<String>> {
+        let mut cache = self.icon_sets.lock().unwrap();
+        cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                DciFile::from_file(path)
+                    .map(|f| Arc::new(IconSet::from_dci(&f)))
+                    .map_err(|e: DciError| Arc::new(e.to_string()))
+            })
+            .clone()
+    }
+
+    fn bytes(&self, path: &Path) -> Option<Arc<Vec<u8>>> {
+        let mut cache = self.file_bytes.lock().unwrap();
+        cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| std::fs::read(path).ok().map(Arc::new))
+            .clone()
+    }
+}
+
+// ---------- 图层合成（DDciIconPrivate::paint 的多 prior 层叠加） ----------
+
+/// 按层合成一个 ScalableLayer 的全部 prior 层（动图层取首帧）。
+pub fn composite_layers(
+    scalable: &ScalableLayer,
+    palette: Option<&DciIconPalette>,
+) -> Option<Frame> {
+    let mut painted: Vec<image::RgbaImage> = Vec::new();
+    for layer in scalable.layers.values() {
+        let frames = paint_layer(layer, palette, 1.0).ok()?;
+        painted.push(frames.into_iter().next()?.image);
+    }
+    if painted.is_empty() {
+        return None;
+    }
+    let (w, h) = painted
+        .iter()
+        .fold((0u32, 0u32), |(w, h), img| (w.max(img.width()), h.max(img.height())));
+    let mut canvas = image::RgbaImage::new(w.max(1), h.max(1));
+    for img in painted {
+        let x = canvas.width().saturating_sub(img.width()) / 2;
+        let y = canvas.height().saturating_sub(img.height()) / 2;
+        image::imageops::overlay(&mut canvas, &img, x as i64, y as i64);
+    }
+    Some(Frame::new(canvas))
+}
+
+/// `DDciIconPrivate::paint` 的完整等价物：每层先按 `pixmapScale`
+/// （KeepAspectRatio + Qt SmoothTransformation）缩放到画布，再居中叠加。
+///
+/// T58：Qt 在 `readImageData` 里**先缩放每一层**再 `drawImage` 合成；旧实现
+/// 先按原生尺寸合成、最后一次缩放——多层图标（阴影层 + 主体层）会得到不同的
+/// AA/叠色结果。`box_px` = `round((iconSize + 2×maxPaddings) × iconSize/节点尺寸 × dpr)`。
+pub fn composite_layers_scaled(
+    scalable: &ScalableLayer,
+    palette: Option<&DciIconPalette>,
+    box_px: u32,
+) -> Option<Frame> {
+    let box_px = box_px.max(1);
+    let mut painted: Vec<image::RgbaImage> = Vec::new();
+    for layer in scalable.layers.values() {
+        let frames = paint_layer(layer, palette, 1.0).ok()?;
+        let img = frames.into_iter().next()?.image;
+        let (w, h) = (img.width(), img.height());
+        let max_dim = w.max(h);
+        if max_dim == 0 {
+            continue;
+        }
+        // Qt：scaledSize = scaledSize.scaled(..., KeepAspectRatio)
+        let s = box_px as f64 / max_dim as f64;
+        let nw = ((w as f64) * s).round().max(1.0) as u32;
+        let nh = ((h as f64) * s).round().max(1.0) as u32;
+        painted.push(crate::render::resize_rgba(&img, nw, nh));
+    }
+    if painted.is_empty() {
+        return None;
+    }
+    let mut canvas = image::RgbaImage::new(box_px, box_px);
+    for img in painted {
+        let x = canvas.width().saturating_sub(img.width()) / 2;
+        let y = canvas.height().saturating_sub(img.height()) / 2;
+        image::imageops::overlay(&mut canvas, &img, x as i64, y as i64);
+    }
+    Some(Frame::new(canvas))
+}
+
+// ---------- DtkIcon 元素 ----------
+
+/// DTK 系统图标元素（`DDciIcon::fromTheme` + XDG 兜底的 GPUI 版本）。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct DtkIcon {
+    name: SharedString,
+    size: Pixels,
+    palette: Option<DciIconPalette>,
+    color: Option<Hsla>,
+}
+
+impl DtkIcon {
+    pub fn from_theme(name: impl Into<SharedString>) -> Self {
+        Self {
+            name: name.into(),
+            size: px(16.),
+            palette: None,
+            color: None,
+        }
+    }
+
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = size;
+        self
+    }
+
+    /// 当前图标渲染尺寸（getter；builder 同名方法为 [`Self::size`]）。
+    pub fn icon_size(&self) -> Pixels {
+        self.size
+    }
+
+    /// DCI 调色板（Foreground/Background/HighlightForeground/Highlight）。
+    /// 未设置时按 DTK `DDciIconEngine::dciPalettle()` 从当前主题调色板派生。
+    pub fn palette(mut self, palette: DciIconPalette) -> Self {
+        self.palette = Some(palette);
+        self
+    }
+
+    /// 显式换色（仅 XDG SVG；对应 DTK `ColorScheme` 替换机制）。
+    /// 缺省不改色：本机实测 DTK 的 XdgIconLoader::followColorScheme=false，
+    /// XDG SVG 保持内嵌颜色（T58）。
+    pub fn color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+impl RenderOnce for DtkIcon {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dark = cx.dtk_is_dark();
+        let theme_name: SharedString = cx
+            .try_global::<DtkIconState>()
+            .map(|s| {
+                if dark {
+                    s.theme_dark.clone()
+                } else {
+                    s.theme_light.clone()
+                }
+            })
+            .unwrap_or_else(|| SharedString::from(icon_theme_name(dark)));
+        let size_pref = (f64::from(self.size) as u32).max(1);
+        let dpr = window.scale_factor() as f64;
+        let empty = || div().w(self.size).h(self.size).into_any_element();
+
+        let Some(state) = cx.try_global::<DtkIconState>() else {
+            return empty();
+        };
+        let Some(icon) = state.resolved(&self.name, &theme_name, size_pref) else {
+            return empty();
+        };
+
+        match &*icon {
+            ResolvedIcon::Dci(path) => {
+                let Ok(set) = state.icon_set(path) else {
+                    return empty();
+                };
+                let dci_theme = if dark { DciTheme::Dark } else { DciTheme::Light };
+                // C++ DDciIcon::pixmap 用**逻辑** iconSize 匹配节点（不是物理像素）；
+                // 节点尺寸再决定 pixmapScale 与画布。
+                let requested = f64::from(self.size).round().max(1.0);
+                let icon_size = requested as i32;
+                // C++ toDciIconMode：QIcon Normal 优先，找不到再回退（mode 内置回退链）
+                let entry = set
+                    .try_match_node(icon_size, dci_theme, Mode::Normal, false, false)
+                    .or_else(|| set.try_match_node(icon_size, dci_theme, Mode::Hover, false, false));
+                let Some((node_size, entry)) = entry else {
+                    return empty();
+                };
+                let Some(scalable) = IconSet::find_scalable_layer(entry, dpr) else {
+                    return empty();
+                };
+                // DDciIconEngine::dciPalettle：Foreground=windowText、Background=window、
+                // Highlight=highlight、HighlightForeground=highlightedText。
+                // 未显式给 palette 时按此派生——符号图标（role 0 白色蒙版）才不会
+                // 在浅色底上「白底白图」消失（T58）。
+                let palette = self.palette.clone().or_else(|| {
+                    let pal = cx.dtk_palette();
+                    Some(DciIconPalette {
+                        foreground: Some(pal.window_text()),
+                        background: Some(pal.window()),
+                        highlight_foreground: Some(pal.highlighted_text()),
+                        highlight: Some(pal.highlight()),
+                    })
+                });
+                // DDciIcon::image：imageSize = (iconSize + 2×maxPaddings) × pixmapScale，
+                // pixmapScale = 请求尺寸 / 节点 iconSize；物理画布再 × dpr。
+                let pixmap_scale = requested / node_size as f64;
+                let canvas_logical =
+                    (node_size as f64 + 2.0 * f64::from(entry.max_paddings)) * pixmap_scale;
+                let box_px = (canvas_logical * dpr).round().max(1.0) as u32;
+                let Some(frame) = composite_layers_scaled(scalable, palette.as_ref(), box_px)
+                else {
+                    return empty();
+                };
+                img(Arc::new(gpui_kit::RenderImage::new(vec![
+                    crate::render::to_gpui_frame(image::Frame::new(frame.into_buffer())),
+                ])))
+                .w(self.size)
+                .h(self.size)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+            }
+            ResolvedIcon::Svg { bytes, .. } => {
+                // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
+                // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
+                let scheme = self.color.map(|color| {
+                    let rgb = color.to_rgb();
+                    (
+                        DtkColor::rgba(
+                            f64::from(rgb.r),
+                            f64::from(rgb.g),
+                            f64::from(rgb.b),
+                            f64::from(rgb.a),
+                        ),
+                        cx.dtk_palette().highlight(),
+                    )
+                });
+                let target = ((f64::from(self.size)) * dpr).round() as u32;
+                match crate::render::rasterize_svg(
+                    &bytes,
+                    scheme.as_ref().map(|(t, h)| (t, h)),
+                    target.max(1),
+                ) {
+                    Some(frame) => img(Arc::new(gpui_kit::RenderImage::new(vec![
+                        crate::render::to_gpui_frame(frame),
+                    ])))
+                    .w(self.size)
+                        .h(self.size)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => empty(),
+                }
+            }
+            ResolvedIcon::Png { bytes, .. } => {
+                let Ok(frame) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
+                    .with_guessed_format()
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.decode().map_err(|e| e.to_string()))
+                    .map(|d| {
+                        // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
+                        let t = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+                        image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), t, t))
+                    })
+                    .map(|f| crate::render::to_gpui_frame(f))
+                else {
+                    return empty();
+                };
+                img(Arc::new(gpui_kit::RenderImage::new(vec![frame])))
+                    .w(self.size)
+                    .h(self.size)
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+/// 查找链冒烟：真实系统能找到 bloom DCI 与 XDG SVG。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_real_bloom_dci() {
+        // 列出系统里真实存在的 .dci 文件名，验证降级链
+        let dir = Path::new("/usr/share/dsg/icons/bloom");
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            panic!("系统未安装 bloom");
+        };
+        let names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let n = e.file_name().into_string().ok()?;
+                n.strip_suffix(".dci").map(str::to_owned)
+            })
+            .collect();
+        assert!(!names.is_empty());
+
+        for name in names.iter().take(5) {
+            let p = find_dci_icon_file(name, "bloom").expect("bloom 主题内必须命中");
+            assert!(p.is_file(), "{p:?}");
+            assert_eq!(p.parent().unwrap().file_name().unwrap(), "bloom");
+        }
+        // 不存在的名字必须 miss
+        assert!(find_dci_icon_file("__no_such_icon_zz__", "bloom").is_none());
+        // 非法名字
+        assert!(find_dci_icon_file("", "bloom").is_none());
+        assert!(find_dci_icon_file("../escape", "bloom").is_none());
+    }
+
+    #[test]
+    fn find_xdg_svg_fallback() {
+        // bloom XDG 主题里真实存在的 SVG（此前 ls 实测：actions/16/search.svg）
+        let p = find_xdg_icon("search", "bloom", 16).expect("bloom XDG search.svg 应存在");
+        assert_eq!(p.extension().and_then(|e| e.to_str()), Some("svg"));
+        // 不存在 → hicolor → None
+        assert!(find_xdg_icon("__no_such_icon_zz__", "bloom", 16).is_none());
+    }
+
+    #[test]
+    fn find_xdg_icon_walks_inherits_chain() {
+        // bloom-dark 自己没有 search.svg，但 Inherits=bloom,bloom-classic
+        // → 必须沿继承链在 bloom 命中（深色模式系统图标不消失）
+        if !Path::new("/usr/share/icons/bloom-dark/index.theme").is_file() {
+            panic!("系统未安装 bloom-dark");
+        }
+        let chain = xdg_theme_inherits("bloom-dark");
+        assert_eq!(chain.first().map(String::as_str), Some("bloom-dark"));
+        assert!(chain.contains(&"bloom".to_string()), "chain: {chain:?}");
+        let p = find_xdg_icon("search", "bloom-dark", 16).expect("继承链应命中 bloom 的 search.svg");
+        assert!(p.starts_with("/usr/share/icons/bloom/"), "{p:?}");
+    }
+
+    #[test]
+    fn find_xdg_icon_walks_all_size_dirs() {
+        // bloom/actions 的 visibility.svg 只在 24 目录；按 16 请求时必须继续
+        // 尝试其它尺寸目录（Qt QIcon 同语义），而不是只查第一个 ≥16 的目录
+        let p = find_xdg_icon("visibility", "bloom", 16).expect("应跨尺寸目录命中 visibility.svg");
+        assert!(p.to_string_lossy().contains("24"), "{p:?}");
+    }
+
+    #[test]
+    fn resolved_icon_covers_dci_then_svg() {
+        // bloom 的 XDG 侧有 search.svg，dsg 侧大概率无同名 .dci —— 验证 SVG 兜底链
+        let r = ResolvedIcon::resolve("search", "bloom", 16).expect("search 必须可解析");
+        assert!(matches!(r, ResolvedIcon::Svg { .. }));
+        // 任意 bloom .dci 命中 DCI 优先
+        let dir = Path::new("/usr/share/dsg/icons/bloom");
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            if let Some(name) = rd
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let n = e.file_name().into_string().ok()?;
+                    n.strip_suffix(".dci").map(str::to_owned)
+                })
+                .next()
+            {
+                let r = ResolvedIcon::resolve(&name, "bloom", 16).unwrap();
+                assert!(matches!(r, ResolvedIcon::Dci(_)));
+            }
+        }
+    }
+
+    #[test]
+    fn composite_layers_smoke() {
+        // 用系统图标验证多 prior 层合成（至少有 1 层的图标）
+        let dir = Path::new("/usr/share/dsg/icons/bloom");
+        let Ok(rd) = std::fs::read_dir(dir) else { panic!() };
+        for e in rd.filter_map(|e| e.ok()).take(20) {
+            let Ok(dci) = DciFile::from_file(e.path()) else { continue };
+            let set = IconSet::from_dci(&dci);
+            if let Some(node) = set.nodes.first() {
+                if let Some(entry) = node.entries.first() {
+                    if let Some(scalable) = IconSet::find_scalable_layer(entry, 1.0) {
+                        if let Some(frame) = composite_layers(scalable, None) {
+                            assert!(frame.buffer().width() > 0);
+                            return; // 一个成功即过
+                        }
+                    }
+                }
+            }
+        }
+        panic!("前 20 个系统图标均无法合成图层");
+    }
+}

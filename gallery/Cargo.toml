@@ -7,6 +7,7 @@ description = "DTK collections showcase: 1:1 replica of the Qt collections sampl
 
 [dependencies]
 gpui-kit.workspace = true
+image.workspace = true
 icons = { path = "../icons" }
 theme = { path = "../theme" }
 widgets = { path = "../widgets" }

@@ -1,0 +1,3 @@
+#pragma once
+// dtk6 widget-dev 缺大写转发头（打包缺失），探针侧补一个。
+#include <dthememanager.h>
