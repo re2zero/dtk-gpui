@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
-    div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString,
-    Styled as _, StyledImage as _, Window,
+    div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderImage, RenderOnce,
+    SharedString, Styled as _, StyledImage as _, Window,
 };
 use image::Frame;
 use theme::{ActiveDtkTheme as _, DtkColor};
@@ -282,13 +282,78 @@ impl ResolvedIcon {
     }
 }
 
-/// 全局状态：主题名 + 三级缓存（解析结果 / DCI 图标集 / 文件字节）。
+/// 已栅格化图标的缓存键。
+///
+/// 键必须覆盖**决定像素结果的全部输入**：
+/// - `size_pref`：XDG 尺寸目录的解析结果（`resolved` 的键）；
+/// - `requested` / `raster_size`：DCI 的 `pixmapScale` 与画布，或 SVG/PNG 的
+///   目标位图边长（已含 dpr 取整）；
+/// - `dark`：DCI 的 Light/Dark 模式（自定义主题名相同也不串味）；
+/// - `binding`：实际参与着色的颜色（调色板/显式换色）。
+///
+/// 缓存 Value 是 `Arc<RenderImage>`：复用同一 Arc 也就复用了 gpui 的 ImageId
+/// 与 GPU 纹理；若每帧新建 `RenderImage`（ImageId 自增），gpui 会每帧重新
+/// 上传纹理，弱 GPU 上仅 PCIe 传输就足以让 30/60fps 重绘卡顿。
+///
+/// 颜色用 f64 通道的 `to_bits()` 参与键比较：主题调色板/显式换色一变即 miss，
+/// 不需要额外的失效钩子。
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct PixmapKey {
+    name: SharedString,
+    theme: SharedString,
+    size_pref: u32,
+    /// DCI：`round(logical size)`；SVG/PNG：目标物理边长。
+    requested: u32,
+    /// DCI：合成画布边长；SVG/PNG：目标物理边长。
+    raster_size: u32,
+    dark: bool,
+    binding: ColorBinding,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ColorBinding {
+    /// DCI：四个角色色（`None` = 该角色不绑定）。
+    Dci(DciPaletteKey),
+    /// XDG SVG：ColorScheme 替换用的 Text/Highlight 两色。
+    Svg { text: [u64; 4], highlight: [u64; 4] },
+    /// PNG：无颜色输入（原样绘制）。
+    None,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DciPaletteKey {
+    foreground: Option<[u64; 4]>,
+    background: Option<[u64; 4]>,
+    highlight_foreground: Option<[u64; 4]>,
+    highlight: Option<[u64; 4]>,
+}
+
+fn color_bits(color: &DtkColor) -> [u64; 4] {
+    [color.r.to_bits(), color.g.to_bits(), color.b.to_bits(), color.a.to_bits()]
+}
+
+impl DciPaletteKey {
+    fn new(palette: &DciIconPalette) -> Self {
+        Self {
+            foreground: palette.foreground.as_ref().map(color_bits),
+            background: palette.background.as_ref().map(color_bits),
+            highlight_foreground: palette.highlight_foreground.as_ref().map(color_bits),
+            highlight: palette.highlight.as_ref().map(color_bits),
+        }
+    }
+}
+
+/// 栅格化图标缓存上限（典型 16–48px 图标 <10MB；超出整表清空，避免无界增长）。
+const MAX_ICON_PIXMAPS: usize = 1024;
+
+/// 全局状态：主题名 + 四级缓存（解析结果 / DCI 图标集 / 文件字节 / 栅格化图标）。
 pub struct DtkIconState {
     pub theme_light: SharedString,
     pub theme_dark: SharedString,
     resolved: Mutex<HashMap<(String, String, u32), Option<Arc<ResolvedIcon>>>>,
     icon_sets: Mutex<HashMap<PathBuf, Result<Arc<IconSet>, Arc<String>>>>,
     file_bytes: Mutex<HashMap<PathBuf, Option<Arc<Vec<u8>>>>>,
+    pixmaps: Mutex<HashMap<PixmapKey, Option<Arc<RenderImage>>>>,
 }
 
 impl Global for DtkIconState {}
@@ -301,6 +366,7 @@ impl DtkIconState {
             resolved: Mutex::new(HashMap::new()),
             icon_sets: Mutex::new(HashMap::new()),
             file_bytes: Mutex::new(HashMap::new()),
+            pixmaps: Mutex::new(HashMap::new()),
         });
     }
 
@@ -310,6 +376,25 @@ impl DtkIconState {
         g.theme_light = SharedString::from(light);
         g.theme_dark = SharedString::from(dark);
         g.resolved.lock().unwrap().clear();
+        g.pixmaps.lock().unwrap().clear();
+    }
+
+    /// 取（或构建）已栅格化图标。构建在锁外进行，渲染线程并发 miss 时
+    /// 最多重复一次光栅化，不阻塞其他图标的缓存命中。
+    fn pixmap(
+        &self,
+        key: PixmapKey,
+        build: impl FnOnce() -> Option<Arc<RenderImage>>,
+    ) -> Option<Arc<RenderImage>> {
+        if let Some(hit) = self.pixmaps.lock().unwrap().get(&key).cloned() {
+            return hit;
+        }
+        let value = build();
+        let mut cache = self.pixmaps.lock().unwrap();
+        if cache.len() >= MAX_ICON_PIXMAPS {
+            cache.clear();
+        }
+        cache.entry(key).or_insert(value).clone()
     }
 
     fn resolved(&self, name: &str, theme: &str, size: u32) -> Option<Arc<ResolvedIcon>> {
@@ -518,17 +603,33 @@ impl RenderOnce for DtkIcon {
                 let canvas_logical =
                     (node_size as f64 + 2.0 * f64::from(entry.max_paddings)) * pixmap_scale;
                 let box_px = (canvas_logical * dpr).round().max(1.0) as u32;
-                let Some(frame) = composite_layers_scaled(scalable, palette.as_ref(), box_px)
-                else {
+                // 栅格化结果按（名称/主题/解析尺寸/请求尺寸/画布/暗色/调色板）
+                // 缓存并复用 Arc，否则每帧都重解码 WebP 图层 + 缩放 + 上传新纹理。
+                let key = PixmapKey {
+                    name: self.name.clone(),
+                    theme: theme_name.clone(),
+                    size_pref,
+                    requested: requested as u32,
+                    raster_size: box_px,
+                    dark,
+                    binding: match palette.as_ref() {
+                        Some(palette) => ColorBinding::Dci(DciPaletteKey::new(palette)),
+                        None => ColorBinding::None,
+                    },
+                };
+                let Some(image) = state.pixmap(key, || {
+                    let frame = composite_layers_scaled(scalable, palette.as_ref(), box_px)?;
+                    Some(Arc::new(RenderImage::new(vec![
+                        crate::render::to_gpui_frame(image::Frame::new(frame.into_buffer())),
+                    ])))
+                }) else {
                     return empty();
                 };
-                img(Arc::new(gpui_kit::RenderImage::new(vec![
-                    crate::render::to_gpui_frame(image::Frame::new(frame.into_buffer())),
-                ])))
-                .w(self.size)
-                .h(self.size)
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
+                img(image)
+                    .w(self.size)
+                    .h(self.size)
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
             }
             ResolvedIcon::Svg { bytes, .. } => {
                 // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
@@ -545,16 +646,37 @@ impl RenderOnce for DtkIcon {
                         cx.dtk_palette().highlight(),
                     )
                 });
-                let target = ((f64::from(self.size)) * dpr).round() as u32;
-                match crate::render::rasterize_svg(
-                    &bytes,
-                    scheme.as_ref().map(|(t, h)| (t, h)),
-                    target.max(1),
-                ) {
-                    Some(frame) => img(Arc::new(gpui_kit::RenderImage::new(vec![
-                        crate::render::to_gpui_frame(frame),
-                    ])))
-                    .w(self.size)
+                let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+                let key = PixmapKey {
+                    name: self.name.clone(),
+                    theme: theme_name.clone(),
+                    size_pref,
+                    requested: target,
+                    raster_size: target,
+                    dark,
+                    binding: match scheme.as_ref() {
+                        Some((text, highlight)) => ColorBinding::Svg {
+                            text: color_bits(text),
+                            highlight: color_bits(highlight),
+                        },
+                        None => ColorBinding::None,
+                    },
+                };
+                let image = state.pixmap(key, || {
+                    crate::render::rasterize_svg(
+                        &bytes,
+                        scheme.as_ref().map(|(text, highlight)| (text, highlight)),
+                        target,
+                    )
+                    .map(|frame| {
+                        Arc::new(RenderImage::new(vec![
+                            crate::render::to_gpui_frame(frame),
+                        ]))
+                    })
+                });
+                match image {
+                    Some(image) => img(image)
+                        .w(self.size)
                         .h(self.size)
                         .object_fit(ObjectFit::Contain)
                         .into_any_element(),
@@ -562,24 +684,37 @@ impl RenderOnce for DtkIcon {
                 }
             }
             ResolvedIcon::Png { bytes, .. } => {
-                let Ok(frame) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
-                    .with_guessed_format()
-                    .map_err(|e| e.to_string())
-                    .and_then(|r| r.decode().map_err(|e| e.to_string()))
-                    .map(|d| {
-                        // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
-                        let t = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
-                        image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), t, t))
-                    })
-                    .map(|f| crate::render::to_gpui_frame(f))
-                else {
-                    return empty();
+                let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+                let key = PixmapKey {
+                    name: self.name.clone(),
+                    theme: theme_name.clone(),
+                    size_pref,
+                    requested: target,
+                    raster_size: target,
+                    dark,
+                    binding: ColorBinding::None,
                 };
-                img(Arc::new(gpui_kit::RenderImage::new(vec![frame])))
-                    .w(self.size)
-                    .h(self.size)
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
+                let image = state.pixmap(key, || {
+                    let frame = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
+                        .with_guessed_format()
+                        .map_err(|e| e.to_string())
+                        .and_then(|r| r.decode().map_err(|e| e.to_string()))
+                        .map(|d| {
+                            // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
+                            image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), target, target))
+                        })
+                        .map(|f| crate::render::to_gpui_frame(f))
+                        .ok()?;
+                    Some(Arc::new(RenderImage::new(vec![frame])))
+                });
+                match image {
+                    Some(image) => img(image)
+                        .w(self.size)
+                        .h(self.size)
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element(),
+                    None => empty(),
+                }
             }
         }
     }
@@ -691,5 +826,48 @@ mod tests {
             }
         }
         panic!("前 20 个系统图标均无法合成图层");
+    }
+
+    #[test]
+    fn pixmap_cache_reuses_identical_arc() {
+        let state = DtkIconState {
+            theme_light: SharedString::from("bloom"),
+            theme_dark: SharedString::from("bloom-dark"),
+            resolved: Mutex::new(HashMap::new()),
+            icon_sets: Mutex::new(HashMap::new()),
+            file_bytes: Mutex::new(HashMap::new()),
+            pixmaps: Mutex::new(HashMap::new()),
+        };
+        let key = |binding| PixmapKey {
+            name: SharedString::from("test"),
+            theme: SharedString::from("bloom"),
+            size_pref: 16,
+            requested: 16,
+            raster_size: 16,
+            dark: false,
+            binding,
+        };
+        let build = || {
+            Some(Arc::new(RenderImage::new(vec![
+                crate::render::to_gpui_frame(image::Frame::new(image::RgbaImage::new(1, 1))),
+            ])))
+        };
+        let a = state.pixmap(key(ColorBinding::None), build).unwrap();
+        // 第二次必须命中缓存（build 不应被调用），且返回同一个 Arc —— 这是
+        // gpui 复用 GPU 纹理的前提。
+        let b = state
+            .pixmap(key(ColorBinding::None), || panic!("cache hit expected"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+
+        // 颜色绑定不同 → 不同键（主题/调色板切换后不会命中旧像素）。
+        let tinted = DciPaletteKey {
+            foreground: Some([1, 2, 3, 4]),
+            background: None,
+            highlight_foreground: None,
+            highlight: None,
+        };
+        let c = state.pixmap(key(ColorBinding::Dci(tinted)), build).unwrap();
+        assert!(!Arc::ptr_eq(&a, &c));
     }
 }
