@@ -1,0 +1,16 @@
+#!/usr/bin/make -f
+# 构建系统直接调 cargo（本机无 dh-cargo 模块；dh 仅做打包骨架）
+%:
+	dh $@
+
+override_dh_auto_build:
+	cargo build --release -p gallery --bin gallery
+
+override_dh_auto_test:
+	cargo test --release -p dtk-gpui -p theme -p icons -p widgets -p gallery
+
+override_dh_auto_install:
+	install -Dm755 target/release/gallery debian/gallery/usr/bin/gallery
+
+override_dh_auto_clean:
+	cargo clean || true

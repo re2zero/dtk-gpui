@@ -1,0 +1,16 @@
+Source: dtk-gpui
+Section: libs
+Priority: optional
+Maintainer: re2zero <yangwu@uniontech.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://github.com/re2zero/dtk-gpui
+Rules-Requires-Root: no
+
+Package: gallery
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: DTK collections showcase - 1:1 replica of the Qt collections sample
+ Gallery window demonstrating dtk-gpui widgets: DTK (Deepin Tool Kit)
+ components re-implemented on GPUI Kit, used as the visual acceptance
+ baseline against the Qt collections example.

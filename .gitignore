@@ -1,3 +1,11 @@
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/gallery/
+debian/.gitignore
+debian.manual.bak/
+debian/*.substvars
+debian-tmp/
 /.reference
 regression-report.md
 .relay/
@@ -5,4 +13,5 @@ regression-report.md
 /.relay/chain.log
 /.relay/work/
 /target
+target/
 tools/

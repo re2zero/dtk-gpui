@@ -5,6 +5,7 @@ members = ["theme", "icons", "widgets", "gallery"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [workspace.dependencies]
 gpui-kit = "0.11.0"
@@ -18,7 +19,7 @@ name = "dtk-gpui"
 version.workspace = true
 edition.workspace = true
 description = "DTK (Deepin Tool Kit) components re-implemented on GPUI Kit"
-publish = false
+publish = true
 
 [dependencies]
 gpui-kit.workspace = true

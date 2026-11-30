@@ -1,0 +1,6 @@
+dtk-gpui (0.1.0) unstable; urgency=medium
+
+  * Initial release: DTK components re-implemented on GPUI Kit,
+    gallery showcase binary as the visual acceptance baseline.
+
+ -- re2zero <yangwu@uniontech.com>  Mon, 30 Nov 2026 12:00:00 +0800
