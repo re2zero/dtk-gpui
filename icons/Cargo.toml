@@ -1,0 +1,10 @@
+[package]
+name = "icons"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "DCI icon container parsing, DTK icon lookup chain, Icon::from_theme"
+
+[dependencies]
+gpui-kit.workspace = true
+image.workspace = true

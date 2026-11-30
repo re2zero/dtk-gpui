@@ -1,0 +1,11 @@
+[package]
+name = "widgets"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "DTK widgets re-implemented on GPUI Kit"
+
+[dependencies]
+gpui-kit.workspace = true
+icons = { path = "../icons" }
+theme = { path = "../theme" }

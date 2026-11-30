@@ -1,0 +1,9 @@
+[package]
+name = "theme"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "DTK palette truth, color algorithms, size mode, gpui-kit Theme mapping"
+
+[dependencies]
+gpui-kit.workspace = true

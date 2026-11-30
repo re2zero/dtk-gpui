@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "project": "dtk-gpui",
+  "created": "2026-11-28T21:43:54+08:00",
+  "updated": "2026-11-28T21:50:56+08:00",
+  "status": "active",
+  "strict_stop": true,
+  "auto_relay": true,
+  "auto_relay_delay": 2,
+  "pending_auto_relay": false,
+  "current_milestone": "M0",
+  "sessions": [],
+  "inject": {
+    "hash": "e683020509e8",
+    "rounds": 0,
+    "at": "2026-11-28T21:50:56+08:00"
+  }
+}

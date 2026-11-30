@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["theme", "icons", "widgets", "gallery"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+gpui-kit = "0.11.0"
+image = { version = "0.25", default-features = false, features = ["webp"] }
+
+# 根 facade crate：消费方只依赖 dtk-gpui 一个包
+[package]
+name = "dtk-gpui"
+version.workspace = true
+edition.workspace = true
+description = "DTK (Deepin Tool Kit) components re-implemented on GPUI Kit"
+publish = false
+
+[dependencies]
+gpui-kit.workspace = true
+icons = { path = "icons" }
+theme = { path = "theme" }
+widgets = { path = "widgets" }
