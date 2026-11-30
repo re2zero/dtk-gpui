@@ -8,7 +8,3 @@ pub mod dci;
 pub mod layout;
 pub mod lookup;
 pub mod render;
-
-pub use layout::{DciTheme, IconSet, Mode, PaletteRole};
-pub use lookup::{DtkIcon, DtkIconState};
-pub use render::DciIconPalette;

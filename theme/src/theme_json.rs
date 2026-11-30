@@ -17,7 +17,6 @@ use gpui_kit::App;
 
 use crate::color::{adjust_color, adjust_lightness, blend_color, ColorType, DtkColor};
 use crate::palette::standard_palette;
-use crate::state::SizeMode;
 
 /// 按钮的 hover/press 色（generatedBrush 规则）。
 fn button_hover(button: DtkColor, dark: bool) -> DtkColor {
@@ -37,24 +36,10 @@ fn primary_press(highlight: DtkColor) -> DtkColor {
     adjust_lightness(highlight, -20)
 }
 
-/// 聚焦描边（T38 探针实测：PE_PanelLineEdit 聚焦 = 2px adjustColor(Highlight, −10L)，
-/// light (22,98,212)、dark (2,70,180)；内容不位移由常驻隐形边框实现）。
-///
-/// T5：gpui-component 的 ring 是「外扩 3px、宽 3px、α0.5」的 halo（styled.rs
-/// FOCUS_RING_WIDTH/OPACITY 私有常量不可调）。α0.5 的 3px 外圈 + 1px 实边视觉 ≈ Qt
-/// 2px 实边偏淡——此处把 ring 色做成 α0.9 近似补足（gpui Hsla a 字段写入会保留）。
-fn focus_border(highlight: DtkColor) -> DtkColor {
-    DtkColor { a: 0.9, ..adjust_lightness(highlight, -10) }
-}
-
 /// 生成 DTK 主题的 gpui-kit `ThemeConfig` JSON。
-///
-/// `radius` 取 `PM_FrameRadius`：紧凑 6 / 普通 8（dstyle.cpp:1659），
-/// 让 gpui-kit 自带组件（Input/Menu…）的圆角随尺寸模式切换。
-pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
+pub fn config_json(color_type: ColorType) -> String {
     let p = standard_palette(color_type);
     let dark = matches!(color_type, ColorType::Dark);
-    let radius = size_mode.frame_radius() as u64;
     let c = |v: serde_json::Value| v;
     let hex = |col: DtkColor| serde_json::Value::String(col.to_hex());
     let _ = c;
@@ -62,8 +47,8 @@ pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
     let v = serde_json::json!({
         "name": if dark { "DTK Dark" } else { "DTK Light" },
         "mode": if dark { "dark" } else { "light" },
-        "radius": radius,     // PM_FrameRadius（尺寸模式相关：6/8）
-        "radius.lg": radius,
+        "radius": 8,          // PM_FrameRadius（普通模式）
+        "radius.lg": 8,
         "window.radius": 18,  // PM_TopLevelWindowRadius
         "colors": {
             // 基面
@@ -81,10 +66,7 @@ pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
             "popover.background": hex(p.base()),
             "input.background": hex(p.base()),
             "input.foreground": hex(p.text()),
-            // T38：Qt 未聚焦 LineEdit 无描边（Button 填充即边框色，隐形常驻保内容不位移）
-            "input.border": hex(p.button()),
-            // 聚焦描边 = adjustColor(Highlight, −10L)（gpui-component ring/focus 染边）
-            "ring": hex(focus_border(p.highlight())),
+            "input.border": hex(p.frame_shadow_border()),
             "link": hex(p.q(crate::palette::ColorGroup::Normal, crate::palette::Role::Link)),
             // 主按钮（Highlight）
             "primary": hex(p.highlight()),
@@ -116,14 +98,14 @@ pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
 }
 
 /// 解析为 gpui-kit ThemeConfig（验证 JSON 合法性）。
-pub fn load_config(color_type: ColorType, size_mode: SizeMode) -> ThemeConfig {
-    serde_json::from_str::<ThemeConfig>(&config_json(color_type, size_mode))
+pub fn load_config(color_type: ColorType) -> ThemeConfig {
+    serde_json::from_str::<ThemeConfig>(&config_json(color_type))
         .expect("dtk theme config json must be valid")
 }
 
-/// 应用 DTK 主题到 gpui-kit 全局 Theme（切换亮暗/尺寸模式时调用）。
-pub fn apply(cx: &mut App, color_type: ColorType, size_mode: SizeMode) {
-    let cfg = Rc::new(load_config(color_type, size_mode));
+/// 应用 DTK 主题到 gpui-kit 全局 Theme（切换亮暗时调用）。
+pub fn apply(cx: &mut App, color_type: ColorType) {
+    let cfg = Rc::new(load_config(color_type));
     let mode = if color_type.is_dark() {
         ThemeMode::Dark
     } else {
@@ -141,36 +123,21 @@ mod tests {
 
     #[test]
     fn light_config_json_valid_and_keyed() {
-        let cfg = load_config(ColorType::Light, SizeMode::Normal);
+        let cfg = load_config(ColorType::Light);
         assert_eq!(cfg.name.to_string(), "DTK Light");
-        let v: serde_json::Value =
-            serde_json::from_str(&config_json(ColorType::Light, SizeMode::Normal)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&config_json(ColorType::Light)).unwrap();
         assert_eq!(v["colors"]["background"], "#F8F8F8");
-        assert_eq!(v["colors"]["primary"], "#1F6EE7"); // T37 accent 覆盖
+        assert_eq!(v["colors"]["primary"], "#0081FF");
         assert_eq!(v["colors"]["foreground"], "#000000B2");
         assert_eq!(v["colors"]["danger"], "#FF5736");
         assert_eq!(v["window.radius"], 18);
-        // PM_FrameRadius 普通 8
-        assert_eq!(v["radius"], 8);
         // hover 是按 generatedBrush 计算的具体值，不等于基色
         assert_ne!(v["colors"]["button.hover.background"], "#E5E5E5");
     }
 
     #[test]
-    fn compact_config_uses_frame_radius_6() {
-        let v: serde_json::Value =
-            serde_json::from_str(&config_json(ColorType::Light, SizeMode::Compact)).unwrap();
-        assert_eq!(v["radius"], 6);
-        assert_eq!(v["radius.lg"], 6);
-        // 顶窗圆角与尺寸模式无关
-        assert_eq!(v["window.radius"], 18);
-        let _ = load_config(ColorType::Dark, SizeMode::Compact);
-    }
-
-    #[test]
     fn dark_config_valid() {
-        let v: serde_json::Value =
-            serde_json::from_str(&config_json(ColorType::Dark, SizeMode::Normal)).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&config_json(ColorType::Dark)).unwrap();
         assert_eq!(v["colors"]["background"], "#252525");
         assert_eq!(v["colors"]["primary"], "#024CCA");
         assert_eq!(v["colors"]["danger"], "#E43F2E");

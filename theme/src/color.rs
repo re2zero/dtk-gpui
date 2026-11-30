@@ -94,12 +94,7 @@ impl DtkColor {
         }
     }
 
-    /// Qt `QColor::getHsl` 语义：H 0–359（无彩色时 −1）、S/L 0–255、A 0–255。
-    ///
-    /// 非 Hsl 规格先走 `toHsl()`：16 位定点存储 `qRound(x * 65535)`（色相 `qRound(deg * 100)`），
-    /// 读回时 H = 存储值/100（整除）、S/L = `qt_div_257`（含 +128 取整）。整除后的色相
-    /// 等价于 `floor(deg + 0.005)`——注意不是 `round(deg / 360 * 359)`（后者在色相 >181°
-    /// 时会偏 1°，如 335° → 334；T37 以 t37_hsl 探针实测校准）。
+    /// Qt `QColor::getHsl` 语义：H 0–359（无彩色时 0）、S/L 0–255、A 0–255。
     fn get_hsl(self) -> (i32, i32, i32, i32) {
         let (r, g, b) = (self.r, self.g, self.b);
         let max = r.max(g.max(b));
@@ -125,8 +120,8 @@ impl DtkColor {
             (d / denom).clamp(0.0, 1.0)
         };
         let l = (max + min) / 2.0;
-        // 无彩色时 Qt 存 USHRT_MAX → 返回 −1；有色相时 floor(deg + 0.005)（见上注）
-        let h_i = if s == 0.0 { -1 } else { ((h + 0.005).floor() as i32).min(359) };
+        // H 无彩色时 Qt 返回 0；否则转 0–359 整数
+        let h_i = if s == 0.0 { 0 } else { (h / 360.0 * 359.0).round().clamp(0.0, 359.0) as i32 };
         (
             h_i,
             (s * 255.0).round().clamp(0.0, 255.0) as i32,

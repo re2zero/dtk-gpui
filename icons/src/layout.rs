@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::dci::DciFile;
+use crate::dci::{DciFile, FileType};
 
 /// 图标状态（`DDciIcon::Mode`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -171,23 +171,6 @@ impl IconSet {
         regard_paddings_as_size: bool,
         dont_fallback_mode: bool,
     ) -> Option<&IconEntry> {
-        self.try_match_node(icon_size, theme, mode, regard_paddings_as_size, dont_fallback_mode)
-            .map(|(_, entry)| entry)
-    }
-
-    /// 同 [`Self::try_match`]，额外返回匹配节点的 `iconSize`。
-    ///
-    /// `DDciIcon::image` 用节点尺寸算 `pixmapScale = iconSize / node.iconSize`，
-    /// 再得到画布 `(iconSize + 2×maxPaddings) × pixmapScale`；只看 [`IconEntry`]
-    /// 会丢掉 `iconSize`（T58）。
-    pub fn try_match_node(
-        &self,
-        icon_size: i32,
-        theme: DciTheme,
-        mode: Mode,
-        regard_paddings_as_size: bool,
-        dont_fallback_mode: bool,
-    ) -> Option<(i32, &IconEntry)> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -213,8 +196,7 @@ impl IconSet {
             }
         }
         // C++：max_element 权重必须 > 0
-        best.filter(|(w, _)| *w > 0)
-            .map(|(_, i)| (node.icon_size, &node.entries[i]))
+        best.filter(|(w, _)| *w > 0).map(|(_, i)| &node.entries[i])
     }
 
     /// `findIconsByLowerBoundSize`：首个 iconSize(+maxPaddings) >= size 的节点。
@@ -463,29 +445,6 @@ mod tests {
         // 更大尺寸：lower_bound 无 → 取最后一个节点（仍是 64）
         let m = set.try_match(96, DciTheme::Light, Mode::Normal, false, false);
         assert!(m.is_some());
-    }
-
-    #[test]
-    fn try_match_node_returns_matched_node_size() {
-        // DDciIcon::image 需要节点 iconSize 算 pixmapScale；请求尺寸按**逻辑**尺寸
-        // lower_bound（不是物理像素）。
-        let mk = |size: i32| EntryNode {
-            icon_size: size,
-            max_paddings: 0,
-            entries: vec![IconEntry {
-                mode: Mode::Normal,
-                theme: DciTheme::Light,
-                scalable_layers: vec![ScalableLayer::default()],
-                max_paddings: 0,
-            }],
-        };
-        let set = IconSet { nodes: vec![mk(16), mk(32), mk(96)] };
-        assert_eq!(set.try_match_node(12, DciTheme::Light, Mode::Normal, false, false).unwrap().0, 16);
-        assert_eq!(set.try_match_node(24, DciTheme::Light, Mode::Normal, false, false).unwrap().0, 32);
-        // 请求 32 → 精确节点 32（不是 96）
-        assert_eq!(set.try_match_node(32, DciTheme::Light, Mode::Normal, false, false).unwrap().0, 32);
-        // 超过最大节点 → 回退到最后一个
-        assert_eq!(set.try_match_node(128, DciTheme::Light, Mode::Normal, false, false).unwrap().0, 96);
     }
 
     #[test]

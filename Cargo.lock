@@ -1830,7 +1830,6 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "icons",
- "image",
  "theme",
  "widgets",
 ]
@@ -3246,9 +3245,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "image",
- "resvg 0.46.0",
  "theme",
- "usvg 0.46.0",
 ]
 
 [[package]]
@@ -7630,8 +7627,6 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "icons",
- "image",
- "serde_json",
  "theme",
 ]
 

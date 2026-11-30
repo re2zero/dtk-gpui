@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
-    div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderOnce, SharedString,
-    Styled as _, StyledImage as _, Window,
+    div, img, px, svg, App, Global, Hsla, IntoElement, ObjectFit, ParentElement as _,
+    Pixels, RenderOnce, SharedString, Styled as _, StyledImage as _, Window,
 };
 use image::Frame;
-use theme::{ActiveDtkTheme as _, DtkColor};
+use theme::ActiveDtkTheme as _;
 
 use crate::dci::{DciError, DciFile};
 use crate::layout::{DciTheme, IconSet, Mode, ScalableLayer};
@@ -158,61 +158,10 @@ const XDG_CONTEXTS: [&str; 9] = [
 
 /// XDG 图标查找：`<theme>/<context>/<size>/<name>.svg|.png`，
 /// 主题缺失回退 hicolor；size 目录取 ≥ 期望的最小值，否则最大。
-/// 解析 XDG 主题的 Inherits 链（含自身，去重，深度上限 8；解析失败只含自身）。
-fn xdg_theme_inherits(theme: &str) -> Vec<String> {
-    let mut chain = vec![theme.to_string()];
-    let mut current = theme.to_string();
-    for _ in 0..8 {
-        let index = PathBuf::from("/usr/share/icons").join(&current).join("index.theme");
-        let Ok(content) = std::fs::read_to_string(&index) else {
-            break;
-        };
-        // index.theme: [Icon Theme] 段内 Inherits=a,b（简易行解析足够）
-        let mut in_header = false;
-        let mut next = None;
-        for line in content.lines().map(str::trim) {
-            if line.starts_with('[') {
-                in_header = line == "[Icon Theme]";
-                continue;
-            }
-            if in_header {
-                if let Some(v) = line.strip_prefix("Inherits=") {
-                    next = Some(v.to_string());
-                    break;
-                }
-            }
-        }
-        let next = next.map(|l| {
-            l.split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        });
-        let Some(parents) = next else { break };
-        let mut advanced = false;
-        for parent in parents {
-            if !chain.contains(&parent) {
-                chain.push(parent.clone());
-                current = parent;
-                advanced = true;
-            }
-        }
-        if !advanced {
-            break;
-        }
-    }
-    chain
-}
-
 pub fn find_xdg_icon(icon_name: &str, theme: &str, size_pref: u32) -> Option<PathBuf> {
-    // XDG 图标主题规范：按 Inherits 继承链查找，最后回退 hicolor
-    // （bloom-dark Inherits=bloom,bloom-classic；Qt/DTK 同样逐级回退）
-    let mut chain = xdg_theme_inherits(theme);
-    chain.push("hicolor".to_string());
-    for t in chain {
+    for t in [theme, "hicolor"] {
         for context in XDG_CONTEXTS {
-            let ctx_dir = PathBuf::from("/usr/share/icons").join(&t).join(context);
+            let ctx_dir = PathBuf::from("/usr/share/icons").join(t).join(context);
             if !ctx_dir.is_dir() {
                 continue;
             }
@@ -224,21 +173,14 @@ pub fn find_xdg_icon(icon_name: &str, theme: &str, size_pref: u32) -> Option<Pat
                     name.parse::<u32>().ok().map(|v| (v, e.path()))
                 })
                 .collect();
-            // XDG/Qt 语义：先查 ≥ 期望尺寸的目录（由小到大），再查更小的（由大到小）
             sizes.sort_by_key(|(v, _)| *v);
-            let mut ordered: Vec<PathBuf> = sizes
+            // ≥ 期望的最小尺寸，否则最大尺寸
+            let dir = sizes
                 .iter()
-                .filter(|(v, _)| *v >= size_pref)
-                .map(|(_, p)| p.clone())
-                .collect();
-            ordered.extend(
-                sizes
-                    .iter()
-                    .rev()
-                    .filter(|(v, _)| *v < size_pref)
-                    .map(|(_, p)| p.clone()),
-            );
-            for dir in ordered {
+                .find(|(v, _)| *v >= size_pref)
+                .or_else(|| sizes.last())
+                .map(|(_, p)| p.clone());
+            if let Some(dir) = dir {
                 for ext in ["svg", "png"] {
                     let p = dir.join(format!("{icon_name}.{ext}"));
                     if p.is_file() {
@@ -369,49 +311,10 @@ pub fn composite_layers(
     Some(Frame::new(canvas))
 }
 
-/// `DDciIconPrivate::paint` 的完整等价物：每层先按 `pixmapScale`
-/// （KeepAspectRatio + Qt SmoothTransformation）缩放到画布，再居中叠加。
-///
-/// T58：Qt 在 `readImageData` 里**先缩放每一层**再 `drawImage` 合成；旧实现
-/// 先按原生尺寸合成、最后一次缩放——多层图标（阴影层 + 主体层）会得到不同的
-/// AA/叠色结果。`box_px` = `round((iconSize + 2×maxPaddings) × iconSize/节点尺寸 × dpr)`。
-pub fn composite_layers_scaled(
-    scalable: &ScalableLayer,
-    palette: Option<&DciIconPalette>,
-    box_px: u32,
-) -> Option<Frame> {
-    let box_px = box_px.max(1);
-    let mut painted: Vec<image::RgbaImage> = Vec::new();
-    for layer in scalable.layers.values() {
-        let frames = paint_layer(layer, palette, 1.0).ok()?;
-        let img = frames.into_iter().next()?.image;
-        let (w, h) = (img.width(), img.height());
-        let max_dim = w.max(h);
-        if max_dim == 0 {
-            continue;
-        }
-        // Qt：scaledSize = scaledSize.scaled(..., KeepAspectRatio)
-        let s = box_px as f64 / max_dim as f64;
-        let nw = ((w as f64) * s).round().max(1.0) as u32;
-        let nh = ((h as f64) * s).round().max(1.0) as u32;
-        painted.push(crate::render::resize_rgba(&img, nw, nh));
-    }
-    if painted.is_empty() {
-        return None;
-    }
-    let mut canvas = image::RgbaImage::new(box_px, box_px);
-    for img in painted {
-        let x = canvas.width().saturating_sub(img.width()) / 2;
-        let y = canvas.height().saturating_sub(img.height()) / 2;
-        image::imageops::overlay(&mut canvas, &img, x as i64, y as i64);
-    }
-    Some(Frame::new(canvas))
-}
-
 // ---------- DtkIcon 元素 ----------
 
 /// DTK 系统图标元素（`DDciIcon::fromTheme` + XDG 兜底的 GPUI 版本）。
-#[derive(Clone, gpui_kit::IntoElement)]
+#[derive(Clone)]
 pub struct DtkIcon {
     name: SharedString,
     size: Pixels,
@@ -434,21 +337,13 @@ impl DtkIcon {
         self
     }
 
-    /// 当前图标渲染尺寸（getter；builder 同名方法为 [`Self::size`]）。
-    pub fn icon_size(&self) -> Pixels {
-        self.size
-    }
-
     /// DCI 调色板（Foreground/Background/HighlightForeground/Highlight）。
-    /// 未设置时按 DTK `DDciIconEngine::dciPalettle()` 从当前主题调色板派生。
     pub fn palette(mut self, palette: DciIconPalette) -> Self {
         self.palette = Some(palette);
         self
     }
 
-    /// 显式换色（仅 XDG SVG；对应 DTK `ColorScheme` 替换机制）。
-    /// 缺省不改色：本机实测 DTK 的 XdgIconLoader::followColorScheme=false，
-    /// XDG SVG 保持内嵌颜色（T58）。
+    /// SVG 蒙版着色（缺省跟随文本色）。
     pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
         self
@@ -485,93 +380,39 @@ impl RenderOnce for DtkIcon {
                     return empty();
                 };
                 let dci_theme = if dark { DciTheme::Dark } else { DciTheme::Light };
-                // C++ DDciIcon::pixmap 用**逻辑** iconSize 匹配节点（不是物理像素）；
-                // 节点尺寸再决定 pixmapScale 与画布。
-                let requested = f64::from(self.size).round().max(1.0);
-                let icon_size = requested as i32;
+                let icon_size = (f64::from(self.size) * dpr).round() as i32;
                 // C++ toDciIconMode：QIcon Normal 优先，找不到再回退（mode 内置回退链）
                 let entry = set
-                    .try_match_node(icon_size, dci_theme, Mode::Normal, false, false)
-                    .or_else(|| set.try_match_node(icon_size, dci_theme, Mode::Hover, false, false));
-                let Some((node_size, entry)) = entry else {
+                    .try_match(icon_size, dci_theme, Mode::Normal, false, false)
+                    .or_else(|| set.try_match(icon_size, dci_theme, Mode::Hover, false, false));
+                let Some(entry) = entry else {
                     return empty();
                 };
                 let Some(scalable) = IconSet::find_scalable_layer(entry, dpr) else {
                     return empty();
                 };
-                // DDciIconEngine::dciPalettle：Foreground=windowText、Background=window、
-                // Highlight=highlight、HighlightForeground=highlightedText。
-                // 未显式给 palette 时按此派生——符号图标（role 0 白色蒙版）才不会
-                // 在浅色底上「白底白图」消失（T58）。
-                let palette = self.palette.clone().or_else(|| {
-                    let pal = cx.dtk_palette();
-                    Some(DciIconPalette {
-                        foreground: Some(pal.window_text()),
-                        background: Some(pal.window()),
-                        highlight_foreground: Some(pal.highlighted_text()),
-                        highlight: Some(pal.highlight()),
-                    })
-                });
-                // DDciIcon::image：imageSize = (iconSize + 2×maxPaddings) × pixmapScale，
-                // pixmapScale = 请求尺寸 / 节点 iconSize；物理画布再 × dpr。
-                let pixmap_scale = requested / node_size as f64;
-                let canvas_logical =
-                    (node_size as f64 + 2.0 * f64::from(entry.max_paddings)) * pixmap_scale;
-                let box_px = (canvas_logical * dpr).round().max(1.0) as u32;
-                let Some(frame) = composite_layers_scaled(scalable, palette.as_ref(), box_px)
-                else {
+                let Some(frame) = composite_layers(scalable, self.palette.as_ref()) else {
                     return empty();
                 };
-                img(Arc::new(gpui_kit::RenderImage::new(vec![
-                    crate::render::to_gpui_frame(image::Frame::new(frame.into_buffer())),
-                ])))
-                .w(self.size)
-                .h(self.size)
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
+                img(Arc::new(gpui_kit::RenderImage::new(vec![frame])))
+                    .w(self.size)
+                    .h(self.size)
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element()
             }
             ResolvedIcon::Svg { bytes, .. } => {
-                // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
-                // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
-                let scheme = self.color.map(|color| {
-                    let rgb = color.to_rgb();
-                    (
-                        DtkColor::rgba(
-                            f64::from(rgb.r),
-                            f64::from(rgb.g),
-                            f64::from(rgb.b),
-                            f64::from(rgb.a),
-                        ),
-                        cx.dtk_palette().highlight(),
-                    )
-                });
-                let target = ((f64::from(self.size)) * dpr).round() as u32;
-                match crate::render::rasterize_svg(
-                    &bytes,
-                    scheme.as_ref().map(|(t, h)| (t, h)),
-                    target.max(1),
-                ) {
-                    Some(frame) => img(Arc::new(gpui_kit::RenderImage::new(vec![
-                        crate::render::to_gpui_frame(frame),
-                    ])))
-                    .w(self.size)
-                        .h(self.size)
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    None => empty(),
+                let mut el = svg().data(&bytes[..]).w(self.size).h(self.size);
+                if let Some(c) = self.color {
+                    el = el.text_color(c);
                 }
+                el.into_any_element()
             }
             ResolvedIcon::Png { bytes, .. } => {
                 let Ok(frame) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
                     .with_guessed_format()
                     .map_err(|e| e.to_string())
-                    .and_then(|r| r.decode().map_err(|e| e.to_string()))
-                    .map(|d| {
-                        // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
-                        let t = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
-                        image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), t, t))
-                    })
-                    .map(|f| crate::render::to_gpui_frame(f))
+                    .and_then(|mut r| r.decode().map_err(|e| e.to_string()))
+                    .map(|d| Frame::new(d.to_rgba8()))
                 else {
                     return empty();
                 };
@@ -625,28 +466,6 @@ mod tests {
         assert_eq!(p.extension().and_then(|e| e.to_str()), Some("svg"));
         // 不存在 → hicolor → None
         assert!(find_xdg_icon("__no_such_icon_zz__", "bloom", 16).is_none());
-    }
-
-    #[test]
-    fn find_xdg_icon_walks_inherits_chain() {
-        // bloom-dark 自己没有 search.svg，但 Inherits=bloom,bloom-classic
-        // → 必须沿继承链在 bloom 命中（深色模式系统图标不消失）
-        if !Path::new("/usr/share/icons/bloom-dark/index.theme").is_file() {
-            panic!("系统未安装 bloom-dark");
-        }
-        let chain = xdg_theme_inherits("bloom-dark");
-        assert_eq!(chain.first().map(String::as_str), Some("bloom-dark"));
-        assert!(chain.contains(&"bloom".to_string()), "chain: {chain:?}");
-        let p = find_xdg_icon("search", "bloom-dark", 16).expect("继承链应命中 bloom 的 search.svg");
-        assert!(p.starts_with("/usr/share/icons/bloom/"), "{p:?}");
-    }
-
-    #[test]
-    fn find_xdg_icon_walks_all_size_dirs() {
-        // bloom/actions 的 visibility.svg 只在 24 目录；按 16 请求时必须继续
-        // 尝试其它尺寸目录（Qt QIcon 同语义），而不是只查第一个 ≥16 的目录
-        let p = find_xdg_icon("visibility", "bloom", 16).expect("应跨尺寸目录命中 visibility.svg");
-        assert!(p.to_string_lossy().contains("24"), "{p:?}");
     }
 
     #[test]
