@@ -1,8 +1,9 @@
 //! gallery app 模块。
 
 use crate::prelude::*;
-use crate::assets::load_sample_image;
+use crate::assets::{init_ui_scale, load_sample_image};
 use crate::capture::SCREENSHOT_MODE;
+use crate::pages::EFFECTS_PAGE;
 use crate::pages::dialog::{demo_license_info, demo_license_texts};
 use crate::pages::widget::{CalDate, CalPopup};
 use std::path::PathBuf;
@@ -165,6 +166,7 @@ impl Gallery {
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        init_ui_scale(window);
         let mk_input =
             |ph: &str, window: &mut gpui_kit::Window, cx: &mut Context<Self>| {
                 cx.new(|cx| InputState::new(window, cx).placeholder(ph))
@@ -224,9 +226,11 @@ impl Gallery {
         ] {
             cx.observe(st, |_, _, cx| cx.notify()).detach();
         }
-        // 进度特效族（T23）：主水波 60% 运行；第二只冻结在 183 tick 相位（双波层
-        // 可见，截图可复现）；第三只 100% 静态（35% 字号）。相位取 33ms 的整数倍
-        // （6039 / 9009ms），与 C++ 探针的 tick 数一致（T53）。
+        // 进度特效族（T23）：主水波 60%。**只在 Effects 页可见时运行**（见
+        // `sync_water_playing`）：33ms 定时器会驱动整个画廊 30fps 全窗重绘，
+        // 长期驻留会让空闲 CPU 与弱 GPU 带宽白白消耗。第二只冻结在 183 tick
+        // 相位（双波层可见，截图可复现）；第三只 100% 静态（35% 字号）。相位取
+        // 33ms 的整数倍（6039 / 9009ms），与 C++ 探针的 tick 数一致（T53）。
         let water_state = if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
             cx.new(|_| {
                 widgets::WaterProgressState::new()
@@ -234,9 +238,7 @@ impl Gallery {
                     .with_elapsed_ms(3003.0)
             })
         } else {
-            let st = cx.new(|_| widgets::WaterProgressState::new().with_value(60));
-            widgets::start_water_progress(&st, cx);
-            st
+            cx.new(|_| widgets::WaterProgressState::new().with_value(60))
         };
         cx.observe(&water_state, |_, _, cx| cx.notify()).detach();
         let water_frozen = cx.new(|_| {
@@ -292,7 +294,7 @@ impl Gallery {
                 .default_value("deepin_V20.jpg")
         });
         cx.observe(&fd_filename, |_, _, cx| cx.notify()).detach();
-        Self {
+        let gallery = Self {
             selected,
             handle: cx.entity().downgrade(),
             sidebar_visible: true,
@@ -416,10 +418,28 @@ impl Gallery {
             fd_filter: 2,
             fd_status,
             fd_filename,
-        }
+        };
+        gallery.sync_water_playing(cx);
+        gallery
     }
 
-    /// T27：切换文件对话框当前目录。
+    /// 水波进度只在 Effects 页可见时运行。
+    ///
+    /// `DWaterProgress::start()` 的 33ms 循环会 `cx.notify()`，gpui 随即重绘
+    /// 整个窗口——与当前页无关。把启停绑到页面可见性，避免其它页空闲时仍以
+    /// 30fps 空转（弱 GPU 上这是切页卡顿与 CPU 占用的主要来源之一）。
+    pub(crate) fn sync_water_playing(&self, cx: &mut Context<Self>) {
+        if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let on_effects = self.selected == EFFECTS_PAGE;
+        let playing = self.water_state.read(cx).is_playing();
+        if on_effects && !playing {
+            widgets::start_water_progress(&self.water_state, cx);
+        } else if !on_effects && playing {
+            widgets::stop_water_progress(&self.water_state, cx);
+        }
+    }
     ///
     /// `record` 为 true 时写入返回/前进历史（侧栏/双击进入/Home 钮）；
     /// 历史回放传 false。读目录失败只更新状态，不动列表与历史。

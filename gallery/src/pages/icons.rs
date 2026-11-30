@@ -4,6 +4,12 @@ use crate::prelude::*;
 
 /// 从系统图标目录取样：DCI 取前若干个，XDG SVG 取前若干个。
 fn system_icon_samples() -> (Vec<String>, Vec<String>) {
+    // 系统图标目录不会在进程生命周期内变化；缓存避免每次渲染都 read_dir + 排序。
+    static SAMPLES: std::sync::OnceLock<(Vec<String>, Vec<String>)> = std::sync::OnceLock::new();
+    SAMPLES.get_or_init(system_icon_samples_uncached).clone()
+}
+
+fn system_icon_samples_uncached() -> (Vec<String>, Vec<String>) {
     let dci: Vec<String> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
         .map(|rd| {
             rd.filter_map(|e| e.ok())

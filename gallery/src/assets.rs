@@ -87,20 +87,30 @@ pub(crate) fn load_sample_image() -> Option<image::RgbaImage> {
     None
 }
 
-/// collections 的 DMenu 示例图片（0..3 = DMenuPicture_1..4，4 = DMenu.png）。
-///
-/// 资源为 Qt 官方 `examples/collections/images/example/` 原图（含透明边距），
-/// 显示尺寸照 menuexample.cpp 的 `setFixedSize`：182×400 / 182×391 / 162×211 /
-/// 350×113 / 550×373（`ScaledContents` → 忽略宽高比拉伸）。
+/// 静态图 CPU 预缩放比例（物理像素 / 逻辑像素）。
+static UI_SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
 /// T35：读 gallery --scale 写入的 GPUI_X11_SCALE_FACTOR（gpui-pre X11 后端唯一认的缩放）。
 pub(crate) fn ui_scale() -> f64 {
-    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *S.get_or_init(|| {
+    *UI_SCALE.get_or_init(|| {
         std::env::var("GPUI_X11_SCALE_FACTOR")
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .unwrap_or(1.0)
     })
+}
+
+/// 用窗口真实 dpr 初始化静态图预缩放（仅首次；`--scale` 的环境变量优先）。
+///
+/// gpui-pre 的 X11 后端只认 `GPUI_X11_SCALE_FACTOR`，但 Wayland 等后端会从
+/// 合成器拿到 `window.scale_factor()`；不把它接进来，HiDPI 下静态图/位图控件
+/// 会按 1x 预缩放再被 GPU 放大，出现模糊。
+pub(crate) fn init_ui_scale(window: &gpui_kit::Window) {
+    let from_env = std::env::var("GPUI_X11_SCALE_FACTOR")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok());
+    let scale = from_env.unwrap_or_else(|| f64::from(window.scale_factor()));
+    let _ = UI_SCALE.set(scale.max(0.25));
 }
 
 /// T35：静态图按显示尺寸 CPU 平滑预缩放（Lanczos3）。Qt `setScaledContents` 的

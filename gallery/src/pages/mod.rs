@@ -66,6 +66,9 @@ pub(crate) const EXTRA_PAGES: [&str; 9] = [
     "Icons", "Tree", "TabBar", "Message", "Drawer", "Effects", "Edits", "FileDialog", "SizeMode",
 ];
 
+/// 进度特效页在 `PAGES + EXTRA_PAGES` 全表中的序号（Effects 是 EXTRA 第 6 项）。
+pub(crate) const EFFECTS_PAGE: usize = PAGES.len() + 5;
+
 pub(crate) fn build_placeholder_page(sel: usize, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::Styled;
     gpui_kit::div()

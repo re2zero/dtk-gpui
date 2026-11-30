@@ -116,6 +116,7 @@ impl Render for Gallery {
                             .on_click(move |_, _, cx| {
                                 let _ = h.update(cx, |g, cx| {
                                     g.selected = i;
+                                    g.sync_water_playing(cx);
                                     cx.notify();
                                 });
                             })

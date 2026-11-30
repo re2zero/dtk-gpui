@@ -4,6 +4,14 @@ use crate::prelude::*;
 use crate::app::Gallery;
 use crate::assets::{load_scaled_picture_smooth};
 
+/// collections 的 DMenu 示例图片（0..3 = DMenuPicture_1..4，4 = DMenu.png）。
+///
+/// 资源为 Qt 官方 `examples/collections/images/example/` 原图（含透明边距），
+/// 显示尺寸照 menuexample.cpp 的 `setFixedSize`：182×400 / 182×391 / 162×211 /
+/// 350×113 / 550×373（`ScaledContents` → 忽略宽高比拉伸）。
+/// T35：静态图按 `scale`（逻辑→物理像素）CPU 预缩放；`--scale` 会写
+/// `GPUI_X11_SCALE_FACTOR`（gpui-pre X11 后端唯一认的缩放），Wayland/自动缩放
+/// 则由窗口 `scale_factor()` 提供——见 [`crate::assets::init_ui_scale`]。
 fn dmenu_picture(index: usize, dark: bool) -> Arc<gpui_kit::RenderImage> {
     use std::sync::OnceLock;
     // 两种主题各一套缓存（透明边距按页面底色合成，切主题后必须重算）
