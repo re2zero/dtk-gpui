@@ -15,20 +15,25 @@
 //!   dark #2F2F2F）、radius 8、无描边；背景矩形 y = label.height/2 起
 //!   （label 高 24 → y12，探针 frame=(0,12,280,88)）；标签 x=10、行高 24、
 //!   文本 16px windowText 垂直居中；内容顶 y=25（=label.height+1）。
-//! - DTreeView = QTreeView（typedef）+ 默认 DStyledItemDelegate
-//!   （RoundedBackground，枚举序 No=0/Clip=1/Rounded=2）：行高 40（sizeHint
-//!   统一）、缩进 20/级；行带 = visualRect（x 从 depth*20 起、宽 = 视口宽-
-//!   depth*20）圆角 8 全圆、相邻行无间隙：normal = ItemBackground 合成 Base
-//!   （light #F8F8F8/dark #323232）、hover = generatedBrush（light #E3E3E3/
-//!   dark #424242）且**顶边内缩 1px**（PE_ItemBackground MouseOver 分支，
-//!   dstyle.cpp L1108）、选中 = 全行宽**含缩进区**（x 从 0 起）**直角**全高
-//!   Highlight（light #1F6EE7/dark #024CCA，视图有焦点即 Active 组；无焦点
-//!   Inactive 组 = light #75A5ED/dark #173466）；文本 16px、x = row.x +
-//!   row.w/2 + 10（PM_ContentsSpacing；空图标 decorationAlignment HCenter +
-//!   spacing，探针 ink 复核），垂直居中（内容矩形去 margins(10,8,10,8)）；
+//! - DTreeView = QTreeView（typedef）+ 示例所用 plain QStyledItemDelegate
+//!   （T63 复核：collections 示例 DTreeViewExample 即普通 delegate + 行 sizeHint 36；
+//!   官方示例 6.7.52 实机 + 逐像素探针复核）：itemRect = visualRect，x 从
+//!   (depth+1)*缩进 起（QTreeView 分支格占 depth*缩进）、宽 = 视口宽−缩进×层；
+//!   委托文本区 = chameleon SE_ItemViewItemText = itemRect ± FrameRadius
+//!   （普通 8/紧凑 6），displayAlignment 默认 Left|VCenter（探针 129）→ 文本
+//!   左对齐 pen = item.x + radius；垂直居中。
+//!   行背景（PE_PanelItemViewRow/PE_PanelItemViewItem QTreeView 分支）：常态
+//!   无背景（模型 BackgroundRole 由 plain delegate 渲染为不可见——示例中
+//!   friend 项设了 AlternateBase 也无灰带，实机像素证实）；hover = Midlight
+//!   （light #E5E5E5）全行宽全行高圆角 8；选中 = 全行宽全行高圆角 8
+//!   Highlight（视图有焦点 = Active 组 light #1F6EE7/dark #024CCA；无焦点 =
+//!   Inactive 组 light #75A5ED/dark #173466；裸会话回落 #0081FF/#63B0FC 实测）。
 //!   分支指示 QCommonStyle PE_IndicatorBranch：无折叠线、仅箭头（1px
-//!   windowText 折线）——收起 ›（包盒 7×10）/展开 ⌄（包盒 9×4），居中于
-//!   20×40 分支格；行文本左缘 ink 实测 depth0=159/depth1=169。
+//!   windowText 折线，选中反白 HighlightedText）——收起 ›（包盒 7×10）/
+//!   展开 ⌄（包盒 9×4），居中于 缩进×行高 分支格（实测 › glyph 中心 =
+//!   depth*缩进 + 缩进/2）。
+//!   DTreeView 默认 StyledPanel 1px 边框（palette Dark：light #E3E3E3/
+//!   dark #414141）；示例 setFrameShape(NoFrame) → gallery 页走无边框。
 //! - DHeaderView = QHeaderView（typedef）：自然段高 32（sizeHint 实测）、段底
 //!   色 = Base（light #FFFFFF/dark #202020 像素真值）、hover/pressed **无底色
 //!   变化**；段间分隔 1px（light #E5E5E5/dark #333333）y6..28、整行底线 1px
@@ -59,14 +64,13 @@ use crate::listview::{CornerRadii, ItemPosition};
 
 /// 树缩进/级（QTreeView 默认 indentation；分支格宽 = 缩进）。
 pub const TREE_INDENT: f64 = 20.0;
-/// 树行高（DStyledItemDelegate sizeHint 实测，全部行统一 40）。
+/// 树行高（DStyledItemDelegate 默认 sizeHint 实测 40；collections 示例对
+/// 全部项显式 setSizeHint(_, 36)）。
 pub const TREE_ROW_HEIGHT: f64 = 40.0;
-/// 树行文本偏移：pen_x = 内容矩形中心 + 10 − 1。
-/// 内容矩形 = visualRect 去 margins(10,8,10,8)，中心恰为 band_left + 半宽；
-/// 空图标 `pixmapRect` 是**零宽矩形**（`alignedRect` 于内容中心），其
-/// `right() = center − 1`，`viewItemLayout` 取 `display.setLeft(pixmapRect.right()+spacing)`
-/// → 再 +PM_ContentsSpacing(10) 并 −1（T45 探针 pen 复核 depth0=158/depth1=168）。
-pub const TREE_TEXT_CENTER_OFFSET: f64 = 9.0;
+/// 委托文本区内缩（chameleon SE_ItemViewItemText = itemRect ± PM_FrameRadius：
+/// 普通 8/紧凑 6；displayAlignment 默认 Left|VCenter → pen = item.x + inset，
+/// 官方示例实机 ink 复核 depth0 = item.x+10（8+字形侧承）、depth1 同规律）。
+pub const TREE_TEXT_INSET: f64 = 8.0;
 /// 分支箭头半幅（chameleon PE_IndicatorBranch 折线实测：› 路径 4×6 → 墨迹 5×8、
 /// ⌄ 路径 8×4 → 墨迹 10×6，1px 折线居中于 20×40 分支格）。
 pub const BRANCH_ARROW_HW_RIGHT: f64 = 2.0;
@@ -312,7 +316,9 @@ fn chevron_at(dir: ChevronDir, box_w: f64, box_h: f64, hw: f64, hh: f64, color: 
 // ---------------------------------------------------------------------------
 
 /// `DBackgroundGroup`：把一组子控件视为整体，逐项绘 PE_ItemBackground 圆角底
-/// （垂直/水平分段；背景色 = palette Base）。子项背景外扩 itemMargins。
+/// （垂直/水平分段；背景色 = palette Base，`window_background` 切 Window——
+/// collections 示例即 setBackgroundRole(Window)，light #F8F8F8）。子项背景
+/// 外扩 itemMargins；`item_spacing` 覆写布局间距（示例 setItemSpacing(1)）。
 /// （含 AnyElement 子项，不可 Clone。）
 #[derive(gpui_kit::IntoElement)]
 pub struct BackgroundGroup {
@@ -320,6 +326,8 @@ pub struct BackgroundGroup {
     direction_h: bool,
     children: Vec<AnyElement>,
     item_margins: (f64, f64, f64, f64),
+    item_spacing: Option<f64>,
+    window_background: bool,
     width: Option<f64>,
 }
 
@@ -330,6 +338,8 @@ impl BackgroundGroup {
             direction_h: false,
             children,
             item_margins: (0.0, 0.0, 0.0, 0.0),
+            item_spacing: None,
+            window_background: false,
             width: None,
         }
     }
@@ -346,6 +356,18 @@ impl BackgroundGroup {
         self
     }
 
+    /// setItemSpacing 覆写（<0 语义为按 PM_Layout*Spacing + margins 推导）。
+    pub fn item_spacing(mut self, spacing: f64) -> Self {
+        self.item_spacing = Some(spacing);
+        self
+    }
+
+    /// setBackgroundRole(QPalette::Window)（默认 Base）。
+    pub fn window_background(mut self) -> Self {
+        self.window_background = true;
+        self
+    }
+
     pub fn width(mut self, w: f64) -> Self {
         self.width = Some(w);
         self
@@ -359,8 +381,10 @@ impl RenderOnce for BackgroundGroup {
         let id = self.id.clone();
         let n = self.children.len();
         let (ml, mt, mr, mb) = self.item_margins;
-        let base = p.base().to_hsla();
-        let gap = group_item_spacing(self.item_margins, self.direction_h, mode);
+        let base = if self.window_background { p.window() } else { p.base() }.to_hsla();
+        let gap = self
+            .item_spacing
+            .unwrap_or_else(|| group_item_spacing(self.item_margins, self.direction_h, mode));
 
         let items: Vec<gpui_kit::AnyElement> = self
             .children
@@ -534,16 +558,21 @@ pub struct TreeViewState {
     pub expanded: std::collections::HashSet<usize>,
     /// 当前选中行 id。
     pub selected: Option<usize>,
+    /// 视图是否持有焦点（Qt 点击视图即获焦；选中色随 Active/Inactive 组切换）。
+    pub focused: bool,
 }
 
-/// `DTreeView`：缩进树（分支 1px 折线指示，收起 ›/展开 ⌄；行走
-/// DStyledItemDelegate 默认 RoundedBackground：hover generatedBrush / 选中 Highlight）。
+/// `DTreeView`：缩进树（分支 1px 折线指示，收起 ›/展开 ⌄；行走 plain
+/// QStyledItemDelegate：hover Midlight 全行圆角 8 / 选中 Highlight 全行
+/// 圆角 8，常态无背景——T63 官方示例 + 逐像素复核）。
 #[derive(Clone, gpui_kit::IntoElement)]
 pub struct TreeView {
     id: ElementId,
     tree: Vec<TreeNode>,
     state: Entity<TreeViewState>,
     width: f64,
+    row_height: f64,
+    frame: bool,
     on_select: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
 }
 
@@ -554,12 +583,26 @@ impl TreeView {
             tree,
             state: state.clone(),
             width: 280.0,
+            row_height: TREE_ROW_HEIGHT,
+            frame: true,
             on_select: None,
         }
     }
 
     pub fn width(mut self, w: f64) -> Self {
         self.width = w;
+        self
+    }
+
+    /// 行高（默认 [`TREE_ROW_HEIGHT`]；collections 示例对各项显式设 36）。
+    pub fn row_height(mut self, h: f64) -> Self {
+        self.row_height = h;
+        self
+    }
+
+    /// 是否绘制 StyledPanel 1px 边框（QTreeView 默认有；示例 setFrameShape(NoFrame)）。
+    pub fn frame(mut self, frame: bool) -> Self {
+        self.frame = frame;
         self
     }
 
@@ -575,25 +618,31 @@ impl TreeView {
 impl RenderOnce for TreeView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
-        let dark = cx.dtk_is_dark();
         let mode = cx.dtk_theme().size_mode();
         let id = self.id.clone();
         let st = self.state.read(cx);
-        let (expanded, selected) = (st.expanded.clone(), st.selected);
+        let (expanded, selected, focused) = (st.expanded.clone(), st.selected, st.focused);
         let rows = flatten_tree(&self.tree, &expanded);
-        let highlight = p.highlight().to_hsla();
+        // 选中带两态：视图有焦点 = Active Highlight；无焦点 = Inactive 组
+        // （generatePaletteColor 派生，light #1F6EE7→#75A5ED；chameleon 用
+        // QPalette::Highlight 刷 cg 组，T63 实测裸会话 #0081FF→#63B0FC 同规律）。
+        let highlight = if focused {
+            p.highlight().to_hsla()
+        } else {
+            p.q(theme::palette::ColorGroup::Inactive, theme::palette::Role::Highlight)
+                .to_hsla()
+        };
         let highlighted_text = p.highlighted_text().to_hsla();
         let text_color = p.window_text().to_hsla();
-        let band_color = theme::color::blend_color(p.base(), p.item_background()).to_hsla();
-        let hover_color =
-            crate::listview::item_background_hover(p.item_background(), dark).to_hsla();
+        // hover = QPalette::Midlight（chameleon PE_PanelItemViewRow QTreeView 分支；
+        // T63 实测 light #E5E5E5 全行圆角 8，无顶边内缩）
+        let hover_color = p.q(theme::palette::ColorGroup::Normal, theme::palette::Role::Midlight).to_hsla();
         // QTreeView 1px StyledPanel 边框（PE_Frame，palette Dark：light #E3E3E3/dark #414141）
         let frame = p.q(theme::palette::ColorGroup::Normal, theme::palette::Role::Dark).to_hsla();
-        // 视口宽 = 宽 - 2×1px 边框（行带/文本几何都在视口坐标系）
-        let view_w = (self.width - 2.0).max(0.0);
         let radius = frame_radius_for(mode);
         let on_select = self.on_select.clone();
         let state = self.state.clone();
+        let row_h = self.row_height;
 
         let rows_el: Vec<gpui_kit::AnyElement> = rows
             .into_iter()
@@ -611,23 +660,24 @@ impl RenderOnce for TreeView {
                 } else {
                     (BRANCH_ARROW_HW_RIGHT, BRANCH_ARROW_HH_RIGHT)
                 };
-                // 行带 = visualRect：x = (depth+1)*缩进（Qt visualRect 含本层缩进；
-                // 分支格在其前 depth*缩进 处）。选中带横贯全行、直角。
-                let band_left = (row.depth + 1) as f64 * TREE_INDENT;
+                // itemRect = visualRect：x = (depth+1)*缩进（分支格占其前 depth*缩进）；
+                // 文本区 = chameleon SE_ItemViewItemText = itemRect ± radius，
+                // displayAlignment Left|VCenter → pen = item.x + radius（左对齐）。
+                let item_left = (row.depth + 1) as f64 * TREE_INDENT;
                 let arrow_left = row.depth as f64 * TREE_INDENT;
-                // 文本 pen_x = row.x + row.w/2 + 10（T45 探针 ink 复核）
-                let pen_x = band_left + (view_w - band_left) / 2.0 + TREE_TEXT_CENTER_OFFSET;
+                let pen_x = item_left + radius;
 
                 div()
                     .id(row_id)
                     .group(group_name.clone())
                     .relative()
                     .w_full()
-                    .h(px(TREE_ROW_HEIGHT as f32))
+                    .h(px(row_h as f32))
                     .cursor_pointer()
                     .on_click({
                         // 分支行：切换展开（QTreeView expandAll 语义单点版）；
-                        // 同时交给 on_select（Qt 点击分支亦选中）
+                        // 点击视图即获焦（选中色随之切 Active 组）；同时交给
+                        // on_select（Qt 点击分支亦选中）
                         let on_select = on_select.clone();
                         move |_: &ClickEvent, w, cx| {
                             if is_branch {
@@ -635,6 +685,12 @@ impl RenderOnce for TreeView {
                                     if !s.expanded.remove(&nid) {
                                         s.expanded.insert(nid);
                                     }
+                                    s.focused = true;
+                                    cx.notify();
+                                });
+                            } else {
+                                state.update(cx, |s, cx| {
+                                    s.focused = true;
                                     cx.notify();
                                 });
                             }
@@ -643,43 +699,40 @@ impl RenderOnce for TreeView {
                             }
                         }
                     })
-                    // 选中：全行宽（含缩进区）直角全高 Highlight（drawRow 分支区填充
-                    // + 委托 PE_PanelItemViewItem，同色覆盖）
+                    // 选中：全行宽全行高圆角 radius（PE_PanelItemViewRow QTreeView
+                    // 分支 drawRoundedRect；非直角、不随缩进内缩——T63 实测带 =
+                    // 视口全宽 158、两端圆角 8）
                     .when(is_sel, |d| {
                         d.child(
                             div().absolute().left(px(0.)).top(px(0.)).bottom(px(0.))
-                                .right(px(0.)).bg(highlight),
+                                .right(px(0.)).bg(highlight)
+                                .rounded(px(radius as f32)),
                         )
                     })
-                    // normal/hover 双层（hover 顶边内缩 1px 几何变化 → 切 opacity，
-                    // gpui hover 样式不触发重排——T43 同款手法）
+                    // hover：Midlight 全行圆角 radius（常态无背景带；选中行
+                    // hover 为 lighter(120) 混色，交互瞬时态，陈列从简不画）
                     .when(!is_sel, |d| {
                         d.child(
-                                div().absolute().left(px(band_left as f32)).top(px(0.))
-                                    .bottom(px(0.)).right(px(0.)).bg(band_color)
-                                    .rounded(px(radius as f32))
-                                    .group_hover(group_name.clone(), |s| s.opacity(0.)),
-                            )
-                            .child(
-                                div().absolute().left(px(band_left as f32)).top(px(1.))
-                                    .bottom(px(0.)).right(px(0.)).bg(hover_color)
-                                    .rounded(px(radius as f32))
-                                    .opacity(0.)
-                                    .group_hover(group_name.clone(), |s| s.opacity(1.)),
-                            )
+                            div().absolute().left(px(0.)).top(px(0.))
+                                .bottom(px(0.)).right(px(0.)).bg(hover_color)
+                                .rounded(px(radius as f32))
+                                .opacity(0.)
+                                .group_hover(group_name.clone(), |s| s.opacity(1.)),
+                        )
                     })
-                    // 分支格：depth*缩进 起、缩进宽、行高（叶子不画）
+                    // 分支格：depth*缩进 起、缩进宽、行高（叶子不画）；选中反白
                     .when(is_branch, |d| {
                         d.child(
                             div().absolute().left(px(arrow_left as f32)).top(px(0.))
                                 .w(px(TREE_INDENT as f32)).h_full()
                                 .child(chevron_at(
-                                    dir, TREE_INDENT, TREE_ROW_HEIGHT, arrow_hw, arrow_hh,
-                                    text_color,
+                                    dir, TREE_INDENT, row_h, arrow_hw, arrow_hh,
+                                    if is_sel { highlighted_text } else { text_color },
                                 )),
                         )
                     })
-                    // 文本层：pen_x 起笔、垂直居中（内容矩形去 margins(10,8,10,8)）
+                    // 文本层：pen = item.x + radius 左对齐、垂直居中（内容矩形
+                    // 去 margins(10,8,10,8)）
                     .child(
                         div()
                             .absolute()
@@ -696,17 +749,18 @@ impl RenderOnce for TreeView {
             })
             .collect();
 
-        div()
+        let mut tree = div()
             .id(id)
             .w(px(self.width as f32))
             .flex()
             .flex_col()
-            // 视口底色 = Base（QTreeView viewport 背景；分支格/行间缺口透出 Base，
-            // light #FFFFFF / dark #282828，T45 探针 y=300 处 521..540 逐像素实证）
-            .bg(p.base().to_hsla())
-            .border_1()
-            .border_color(frame)
-            .children(rows_el)
+            // 视口底色 = Base（QTreeView viewport 背景；分支格透出 Base，
+            // light #FFFFFF / dark #282828）
+            .bg(p.base().to_hsla());
+        if self.frame {
+            tree = tree.border_1().border_color(frame);
+        }
+        tree.children(rows_el)
     }
 }
 
@@ -887,10 +941,11 @@ mod tests {
 
     #[test]
     fn tree_metrics_truth() {
-        // QTreeView 缩进 20；行高 40（T45 sizeHint 实测）；文本偏移 9（中心+10−1）
+        // QTreeView 缩进 20；行高默认 40（DStyledItemDelegate 实测），
+        // collections 示例显式 36；文本内缩 = PM_FrameRadius 8（SE ±8 左对齐）
         assert_eq!(TREE_INDENT, 20.0);
         assert_eq!(TREE_ROW_HEIGHT, 40.0);
-        assert_eq!(TREE_TEXT_CENTER_OFFSET, 9.0);
+        assert_eq!(TREE_TEXT_INSET, 8.0);
         // 表头：段高 32（sizeHint 自然高）；标签内缩 4、箭头占 24；箭头 12×12 右距 8
         assert_eq!(HEADER_SECTION_HEIGHT, 32.0);
         assert_eq!(HEADER_LABEL_MARGIN, 4.0);

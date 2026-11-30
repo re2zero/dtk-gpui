@@ -170,7 +170,7 @@ pub use treeview::{
     TreeViewState, GROUPBOX_LABEL_HEIGHT, GROUPBOX_LABEL_X, GROUPBOX_RADIUS, HEADER_ARROW_MARGIN,
     HEADER_ARROW_W, HEADER_ARROW_ZONE, HEADER_SECTION_BG_DARK, HEADER_SECTION_HEIGHT,
     HEADER_SEPARATOR_DARK, HEADER_SEPARATOR_H, HEADER_SEPARATOR_LIGHT, HEADER_SEPARATOR_TOP,
-    TREE_INDENT, TREE_ROW_HEIGHT, TREE_TEXT_CENTER_OFFSET, branch_arrow, chevron_points,
+    TREE_INDENT, TREE_ROW_HEIGHT, TREE_TEXT_INSET, branch_arrow, chevron_points,
     flatten_tree, group_corner_radii, group_item_spacing, group_margins_default,
     groupbox_background_y, groupbox_top_padding, header_sort_arrow, layout_spacing_for,
 };

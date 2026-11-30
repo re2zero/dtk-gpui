@@ -943,10 +943,13 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
             }
         });
 
-    // DTreeView：三层树（展开好友组，选中"安吉"；点分支切换展开）
+    // DTreeView：collections 示例同款（plain delegate：行 36、无边框、选中
+    // 全行圆角 8；初始无焦点 = Inactive 组选中色，点行获焦切 Active 色）
     let tree = sample_tree();
     let tree_view = widgets::TreeView::new("tree-demo", tree, &g.tree_state)
         .width(280.0)
+        .row_height(36.0)
+        .frame(false)
         .on_select({
             let h = g.handle.clone();
             move |id: &usize, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
@@ -954,33 +957,39 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
                 let _ = h.update(cx, |g, cx| {
                     g.tree_state.update(cx, |s, cx| {
                         s.selected = Some(id);
+                        s.focused = true;
                         cx.notify();
                     });
                 });
             }
         });
 
-    // DBackgroundGroup：连续圆角组（垂直/水平；背景外扩 margins 8、间距 21）
-    let group_row = |label: &str| {
-        div().h(px(36.)).flex().items_center().px(px(10.)).text_size(px(14.))
-            .child(gpui_kit::SharedString::from(label.to_string()))
-    };
+    // DBackgroundGroup：collections 示例同款（3 个空 frame 行高 36、
+    // setBackgroundRole(Window)、itemMargins 0、setItemSpacing 1——
+    // 首项上圆角/末项下圆角、中间直角，1px 白缝）
+    let group_frame = || div().h(px(36.)).w_full();
     let group_v = widgets::BackgroundGroup::new(
         "group-v",
-        vec![group_row("蓝牙").into_any_element(), group_row("蓝牙设备可被发现").into_any_element()],
+        vec![group_frame().into_any_element(), group_frame().into_any_element(), group_frame().into_any_element()],
     )
-    .item_margins(8.0, 8.0, 8.0, 8.0)
+    .item_margins(0.0, 0.0, 0.0, 0.0)
+    .item_spacing(1.0)
+    .window_background()
     .width(280.0);
+    // 水平方向语义陈列（DTK 水平段 = 首左圆角/末右圆角；示例页无此形态，
+    // 保留三段圆角规则演示）
     let group_h = widgets::BackgroundGroup::new(
         "group-h",
         vec![
-            group_row("自动").into_any_element(),
-            group_row("手动").into_any_element(),
-            group_row("禁用").into_any_element(),
+            group_frame().into_any_element(),
+            group_frame().into_any_element(),
+            group_frame().into_any_element(),
         ],
     )
     .horizontal()
-    .item_margins(8.0, 8.0, 8.0, 8.0);
+    .item_margins(0.0, 0.0, 0.0, 0.0)
+    .item_spacing(1.0)
+    .window_background();
 
     // DGroupBox：window 色圆角底从标题半高起；标签 x=radius；内容 padding 10
     let groupbox = widgets::GroupBox::new("groupbox-demo", "网络")
@@ -995,6 +1004,8 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
         .flex_1()
         .flex()
         .flex_col()
+        // collections 示例内容区为纯白（palette Base），Window 色背景组卡才可辨
+        .bg(p.base().to_hsla())
         .gap(px(16.))
         .p(px(16.))
         .min_h_0()
@@ -1002,7 +1013,7 @@ fn build_tree_page(g: &mut Gallery, p: &theme::Palette) -> gpui_kit::AnyElement 
         .child(div().text_size(px(20.)).text_color(p.text_title().to_hsla()).child("Tree"))
         .child(
             div().text_size(px(13.)).text_color(p.text_tips().to_hsla())
-                .child("DBackgroundGroup（Base 色连续圆角组，垂直/水平分段）/ DGroupBox（window 色底从标题半高起，x=radius）/ DTreeView（缩进 20/级，行带圆角 8 从缩进起、文本居中+10，选中带横贯全行直角）/ DHeaderView（段高 32，文本居中，排序箭头不反画：SortUp→↑ SortDown→↓）。点击表头段循环排序。"),
+                .child("DBackgroundGroup（Window 色连续圆角卡：首上圆角/中直角/末下圆角、项距 1px）/ DGroupBox（window 色底从标题半高起，x=radius）/ DTreeView（缩进 20/级、行 36、无边框；常态无行带，hover Midlight 全行圆角 8，选中全行圆角 8——无焦点 Inactive 浅蓝、点行获焦变深蓝；文本左对齐 x=缩进+圆角）/ DHeaderView（段高 32，文本居中，排序箭头不反画：SortUp→↑ SortDown→↓）。点击表头段循环排序。"),
         )
         .child(
             div().flex().gap(px(24.))
@@ -7194,8 +7205,11 @@ impl Gallery {
             tree_state: cx.new(|_| widgets::TreeViewState {
                 // 前序编号：0 新的朋友 / 1 群 / 2 Deepin 开发群 / 3 好友 /
                 // 4 张三 / 5 安吉 / 6 工作 / 7 Barbara / 8 同学 / 9 Mae
+                // （初始无焦点 = Inactive 组选中色，与示例 setCurrentIndex 后
+                // 视图未获焦的实机态一致；点击行获焦切 Active 色）
                 expanded: [3usize, 6].into_iter().collect(),
                 selected: Some(5),
+                focused: false,
             }),
             header_sorts: vec![
                 widgets::SortIndicator::Up,

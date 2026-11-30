@@ -862,8 +862,19 @@ impl RenderOnce for Slider {
         let area_bounds_move = area_bounds.clone();
         let state_down = self.state.clone();
         let state_move = self.state.clone();
-        let drag_id = self.id.clone();
-        let drag_id_move = self.id.clone();
+        // 拖拽载荷 id 必须逐实例唯一（含方向/行程/刻度/图标）：gpui 的
+        // DragMoveEvent 会派发给全部同型 handler（非光标命中式），同 state
+        // 的多根滑条（gallery 里 plain/icons 共用、ticks/vertical 共用）若共用
+        // id，拖 A 时 B 的 handler 也会按自己的轴映射写共享 state——表现为
+        // 「垂直滑条水平拖也会动」。区域 id（area-*）本就逐实例唯一，直接复用。
+        let drag_id = ElementId::from((
+            self.id.clone(),
+            SharedString::from(format!(
+                "drag-{:?}-{}-{}-{}",
+                self.orientation, length as i32, self.ticks, self.icons
+            )),
+        ));
+        let drag_id_move = drag_id.clone();
 
         let mut area = div()
             .id(ElementId::from((
@@ -885,6 +896,11 @@ impl RenderOnce for Slider {
                         let o = bounds.origin;
                         let colored = !has_ticks;
                         let center = handle_along + metrics.handle_len / 2.0;
+                        // 槽两端各让出柄长/2（chameleon CC_Slider：实色段起点 =
+                        // groove.left + rectHandle.width/2，灰段终点 = groove.right −
+                        // rectHandle.width/2；T63 官方示例垂直柄实测：灰段顶 =
+                        // groove.top + 10、柄下无槽）。
+                        let half = metrics.handle_len / 2.0;
                         if vertical {
                             // 下段（min 端，锚定底部）highlight；上段（锚定顶部）灰；
                             // 带刻度时下段也灰（chameleon `_d_dtk_sldier_across` 分支）。
@@ -892,7 +908,7 @@ impl RenderOnce for Slider {
                                 window,
                                 o,
                                 center,
-                                length - SLIDER_MARGIN,
+                                length - SLIDER_MARGIN - half,
                                 true,
                                 true,
                                 metrics.row_height,
@@ -901,7 +917,7 @@ impl RenderOnce for Slider {
                             paint_groove_segment(
                                 window,
                                 o,
-                                SLIDER_MARGIN,
+                                SLIDER_MARGIN + half,
                                 center,
                                 true,
                                 false,
@@ -912,7 +928,7 @@ impl RenderOnce for Slider {
                             paint_groove_segment(
                                 window,
                                 o,
-                                SLIDER_MARGIN,
+                                SLIDER_MARGIN + half,
                                 center,
                                 false,
                                 false,
@@ -923,7 +939,7 @@ impl RenderOnce for Slider {
                                 window,
                                 o,
                                 center,
-                                length - SLIDER_MARGIN,
+                                length - SLIDER_MARGIN - half,
                                 false,
                                 true,
                                 metrics.row_height,
@@ -1176,7 +1192,11 @@ fn paint_handle(
         return;
     }
 
-    // 水平尖角柄（刻度在下方）：上半 2r 圆角矩形 + 底部三角
+    // 水平尖角柄（刻度在下方）：上半 2r 圆角矩形 + 底部收口三角。
+    // chameleonstyle drawSliderHandle TicksBelow 多边形：直边段 = top+r .. thick−r，
+    // 尖点在 (center.x, thick)——收口从 thick−r 起（T63 官方示例 4x 放大逐像素复核：
+    // 直边长、尖尾短；原实现自 y+r 收口导致柄圆钝、尾巴过长）。
+    let taper_top = thick - radius;
     window.paint_quad(quad(
         Bounds::new(point(x, y), gpui_kit::size(px(len as f32), px((radius * 2.0) as f32))),
         Corners {
@@ -1191,8 +1211,8 @@ fn paint_handle(
         BorderStyle::default(),
     ));
     let mut tri = PathBuilder::fill();
-    tri.move_to(point(x, y + px(radius as f32)));
-    tri.line_to(point(x + px(len as f32), y + px(radius as f32)));
+    tri.move_to(point(x, y + px(taper_top as f32)));
+    tri.line_to(point(x + px(len as f32), y + px(taper_top as f32)));
     tri.line_to(point(x + px((len / 2.0) as f32), y + px(thick as f32)));
     tri.close();
     if let Ok(path) = tri.build() {
