@@ -69,6 +69,7 @@ cargo test -p widgets sizemode   # 跑某个模块的单测（过滤命中模块
 |---|---|
 | `--page <Name>` | 直接打开指定页（大小写不敏感；25 页见下表） |
 | `--dark` | 深色主题启动 |
+| `--system` | 跟随系统亮暗启动（DConfig `Global_Theme` → GNOME color-scheme → GTK 回退） |
 | `--compact` | 紧凑尺寸模式（等价 `D_DTK_SIZEMODE=1`，优先级高于环境变量） |
 | `--scale <dpr>` | HiDPI 缩放（设置 `GPUI_X11_SCALE_FACTOR`，如 `1.5`/`2`） |
 | `--screenshot <path>` | 渲染稳定后截图本窗口并退出（退出码 0；X11） |
@@ -78,6 +79,12 @@ cargo run -p gallery -- --page SizeMode --dark
 cargo run -p gallery -- --page SizeMode --compact
 cargo run -p gallery -- --page SizeMode --scale 2 --screenshot /tmp/sizemode@2x.png
 ```
+
+窗口壳直接复用库里的 `widgets::WindowFrame` + `widgets::Titlebar`（DMainWindow）：
+标题栏 ☰ 菜单按 DTK 应用惯例组织为「主题 ›（浅色 / 深色 / ✓跟随系统）、关于、退出」，
+已选主题打勾；左侧图标后的按钮开合侧边栏；标题栏空白区按下拖动走窗管移动
+（grab 光标），主题子菜单悬停展开、移开约 200ms 自动收回；页面组件按页拆分在
+`gallery/src/pages/`。
 
 页面：`Button` `Edit` `Slider` `Menu` `ListView` `Window` `ToolTip` `Spinner` `Dialog`
 `ProgressBar` `Layout` `ScrollBar` `RubberBand` `Widget` `LCDNumber` `ImageViewer`
@@ -94,7 +101,7 @@ dtk-gpui = { path = "path/to/dtk-gpui" }
 # 或 theme / icons / widgets 单独依赖
 ```
 
-最小接线（完整窗口壳见 `gallery/src/main.rs`）：
+最小接线（完整窗口壳见 `gallery/src/shell.rs`，状态/页面拆分见 `gallery/src/app.rs`）：
 
 ```rust
 use gpui_kit::prelude::*;
@@ -109,9 +116,14 @@ gpui_kit::application()
         DtkTheme::init_with_size_mode(cx, ColorType::Light, SizeMode::Normal);
         DtkIconState::init(cx);                              // 图标子系统（必须先于渲染）
 
-        gpui_kit::open_window(options, cx, |window, cx| {
+        // 用 DTK 窗口壳（widgets::WindowFrame + Titlebar）作根视图时必须直接
+        // `cx.open_window`：`gpui_kit::open_window` 会再包一层 gpui-base Root，
+        // gpui-component 的 Root 插件会给窗口套上 WindowBorder（20px 透明边距
+        // + 主题圆角 + 自己的边框/阴影），与 WindowFrame 的 12px 圆角叠成两层。
+        cx.open_window(options, |window, cx| {
             cx.new(|cx| MyView { /* ... */ })
-        });
+        })
+        .expect("failed to open window");
     });
 
 // 任意视图内：
@@ -249,7 +261,8 @@ bash tools/oracle.sh --report       # 按现有截图/结论表重生成报告
   （组件级对照不受影响，T34 已统一页根滚动）。
 - 其他既定边界：ScrollBar 条带固定 16（未按尺寸模式切换）、`DSearchEdit`
   图标 16px、DSpinBox stepper 布局受 gpui-kit 内核限制、FileDialog 无 popup 过滤器、
-  子菜单只画箭头不展开；逐项说明见 known-issues。
+  菜单只支持一级子菜单（窗口右端的菜单向左展开，更深层级不展开）；逐项说明见
+  known-issues。
 
 ## 参考与致谢
 

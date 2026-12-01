@@ -1,0 +1,270 @@
+//! effects 页（控件陈列）。
+
+use crate::prelude::*;
+use crate::capture::SCREENSHOT_MODE;
+use crate::app::Gallery;
+
+/// Effects 页：水波进度 / 圆环进度（可点击）/ 跑马灯（T23）。
+pub(crate) fn build_effects_page(
+    g: &mut Gallery,
+    window: &mut Window,
+    cx: &gpui_kit::App,
+    p: &theme::Palette,
+) -> gpui_kit::AnyElement {
+    use gpui_kit::{div, px, IntoElement, Styled};
+
+    let section = |title: &str, hint: &str| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .text_color(p.text_title().to_hsla())
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .max_w(px(760.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(p.text_tips().to_hsla())
+                    .child(hint.to_string()),
+            )
+    };
+    let cell = |w: gpui_kit::AnyElement, name: &str| {
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .child(w)
+            .child(label_caption(name, p))
+    };
+
+    // ---- DCircleProgress：默认 / 可点击 / 粗线双标签 ------------------------
+    let circle_default = CircleProgress::new("circle-default").size(100., 100.);
+    let circle_value = g.circle_value;
+    let circle_click = CircleProgress::new("circle-click")
+        .size(120., 120.)
+        .value(circle_value)
+        .line_width(6.)
+        .chunk_color(p.highlight().to_hsla())
+        .background_color(p.obvious_background().to_hsla())
+        .text(format!("{circle_value}%"))
+        .on_click({
+            let h = g.handle.clone();
+            move |_, _, cx| {
+                let _ = h.update(cx, |g, cx| {
+                    g.circle_value = if g.circle_value >= 100 {
+                        0
+                    } else {
+                        g.circle_value + 10
+                    };
+                    cx.notify();
+                });
+            }
+        });
+    let circle_thick = CircleProgress::new("circle-thick")
+        .size(100., 100.)
+        .value(30)
+        .line_width(8.)
+        .chunk_color(p.text_warning().to_hsla())
+        .background_color(p.obvious_background().to_hsla())
+        .text("30%")
+        .bottom_text("下载中")
+        .text_size(13.);
+
+    // ---- DWaterProgress：运行 / 冻结相位 / 100% ---------------------------
+    let playing = g.water_state.read(cx).is_playing();
+    let water_value = g.water_state.read(cx).value();
+    let water_main = widgets::water_progress(&g.water_state, 150., 150., cx);
+    let water_frozen = widgets::water_progress(&g.water_frozen, 120., 120., cx);
+    let water_done = widgets::water_progress(&g.water_done, 100., 100., cx);
+
+    let water_toggle = PushButton::new(
+        "water-toggle",
+        if playing { "停止水波" } else { "开始水波" },
+    )
+    .on_click({
+        let st = g.water_state.clone();
+        move |_, _, cx| {
+            if st.read(cx).is_playing() {
+                widgets::stop_water_progress(&st, cx);
+            } else {
+                widgets::start_water_progress(&st, cx);
+            }
+        }
+    });
+    let water_plus = PushButton::new("water-plus", "值 +10").on_click({
+        let st = g.water_state.clone();
+        move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                let v = s.value();
+                s.set_value(if v >= 100 { 0 } else { v + 10 });
+                cx.notify();
+            });
+        }
+    });
+
+    // ---- DTickEffect：360×32 视口，两份副本循环平移 ------------------------
+    let tick_playing = g.tick_playing;
+    let tick_direction = g.tick_direction;
+    let tick_text_color = p.text().to_hsla();
+    let tick_bg = p.item_background().to_hsla();
+    // Qt 的动画长度 = 内容 widget 的自然宽度（可超出视口，如 MPRIS 长标题）。
+    // 文本按 Medium 500 渲染，measure_text_width 用默认字重 → 留 12px 余量。
+    const TICK_TEXT: &str = "DTickEffect 跑马灯：内容按 30px/s 循环滚动，两份副本首尾相接。";
+    let tick_len = widgets::measure_text_width(
+        window,
+        TICK_TEXT,
+        widgets::TAB_FONT_FAMILY,
+        14.0,
+    )
+    .ceil()
+        + 20.0
+        + 12.0;
+    let mut tick = TickEffect::new("tick-demo", move || {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .px(px(10.))
+            .bg(tick_bg)
+            .text_size(px(14.))
+            .text_color(tick_text_color)
+            .child(TICK_TEXT)
+            .into_any_element()
+    })
+    .size(360., 32.)
+    .content_length(tick_len)
+    .direction(tick_direction)
+    .playing(tick_playing);
+    // 截图模式固定相位（t=0.4 → 主副本 144px），与 C++ 探针的位移规则同源。
+    if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+        tick = tick.phase(0.4);
+    }
+
+    let tick_toggle = PushButton::new(
+        "tick-toggle",
+        if tick_playing { "暂停" } else { "播放" },
+    )
+    .on_click({
+        let h = g.handle.clone();
+        move |_, _, cx| {
+            let _ = h.update(cx, |g, cx| {
+                g.tick_playing = !g.tick_playing;
+                cx.notify();
+            });
+        }
+    });
+    let tick_dir = PushButton::new(
+        "tick-dir",
+        format!("方向：{}", tick_direction.label()),
+    )
+    .on_click({
+        let h = g.handle.clone();
+        move |_, _, cx| {
+            let _ = h.update(cx, |g, cx| {
+                g.tick_direction = g.tick_direction.next();
+                cx.notify();
+            });
+        }
+    });
+
+    div()
+        .id("effects-page")
+        .flex_1()
+        // 显式高度：gpui 的 scroll 容器在 auto 交叉轴高度下不产生可滚动区域。
+        .h_full()
+        .w_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .p(px(16.))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .text_color(p.text_title().to_hsla())
+                        .child("Effects"),
+                )
+                .child(
+                    div()
+                        .max_w(px(760.))
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_color(p.text_tips().to_hsla())
+                        .child(
+                            "DWaterProgress：33ms 定时器推进的水波进度（渐变圆 + back/front 波层 + \
+                             气泡 + 白色百分比）；DCircleProgress：12 点顺时针圆环，点击发 clicked；\
+                             DTickEffect：把内容画两份并按 int(长/30)×1000ms 循环平移。",
+                        ),
+                )
+                .child(section(
+                    "DCircleProgress（圆环进度）",
+                    "默认 value 40 / lineWidth 3 / Qt::cyan + Qt::darkCyan；弧从 12 点顺时针；\
+                     背景弧从 12 点逆时针补足；点击圆环值 +10（可点击）。",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(28.))
+                        .child(cell(circle_default.into_any_element(), "默认（cyan/darkCyan）"))
+                        .child(cell(circle_click.into_any_element(), "可点击：点击 +10%"))
+                        .child(cell(circle_thick.into_any_element(), "lineWidth 8 + 双标签")),
+                )
+                .child(section(
+                    "DWaterProgress（水波进度）",
+                    "最小 100×100；水面 y=(100−value−10)%×h；back/front 波层 60%/40% 速度循环，\
+                     front 越过 −4w、back 越过 5w 回卷；value>30 显示 3 个上浮气泡；\
+                     水波贴图 500% 宽 × 110% 高；投影 rgba(1,153,248,.25) offset (0,6) blur 12。",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(px(28.))
+                        .child(cell(water_main, &format!("运行中（{water_value}%）")))
+                        .child(cell(water_frozen, "冻结相位（99%）"))
+                        .child(cell(water_done, "value 100（35% 字号）")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(water_toggle)
+                        .child(water_plus)
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(p.text_tips().to_hsla())
+                                .child(format!("当前值 {water_value}%")),
+                        ),
+                )
+                .child(section(
+                    "DTickEffect（跑马灯）",
+                    "QGraphicsEffect：内容快照画两份，主副本 0→±长、副副本落后一个长；\
+                     时长 = int(内容长/fixPixel)×1000ms（默认 30px/s），无限循环；\
+                     支持 LeftToRight/RightToLeft/TopToBottom/BottomToTop 与播放/暂停。",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(tick)
+                        .child(tick_toggle)
+                        .child(tick_dir),
+                )
+                .into_any_element(),
+        )
+        .into_any_element()
+}
