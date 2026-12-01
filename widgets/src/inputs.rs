@@ -495,16 +495,49 @@ mod tests {
 
     #[test]
     fn icon_names_resolve_via_theme_chain() {
-        // 眼钮/搜索/目录图标在本机 bloom（含继承链）可解析
+        // 眼钮/搜索/目录四个名字必须是可解析的 XDG 图标名：临时目录造一棵
+        // 最小主题树（bloom-dark Inherits=bloom）验证解析机制，CI 无 bloom 也跑
+        //（真机 bloom 上的实际命中由 icons::lookup 的守卫测试覆盖）。
+        let root = std::env::temp_dir().join(format!(
+            "dtk-inputs-icons-fixture-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         for name in [
             ICON_PASSWORD_SHOW,
             ICON_PASSWORD_HIDE,
             ICON_SEARCH,
             ICON_FOLDER_OPEN,
         ] {
-            let found = icons::lookup::find_xdg_icon(name, "bloom", 16)
-                .or_else(|| icons::lookup::find_xdg_icon(name, "bloom-dark", 16));
-            assert!(found.is_some(), "icon {name} 未解析");
+            let p = root.join("bloom/actions/24").join(format!("{name}.svg"));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"<svg/>").unwrap();
         }
+        std::fs::create_dir_all(root.join("bloom-dark")).unwrap();
+        std::fs::write(
+            root.join("bloom-dark/index.theme"),
+            "[Icon Theme]\nInherits=bloom\n",
+        )
+        .unwrap();
+
+        for name in [
+            ICON_PASSWORD_SHOW,
+            ICON_PASSWORD_HIDE,
+            ICON_SEARCH,
+            ICON_FOLDER_OPEN,
+        ] {
+            // 与生产调用点同形：先 bloom，miss 再 bloom-dark（继承链仍回 bloom）
+            let found = icons::lookup::find_xdg_icon_in(&root, name, "bloom", 16)
+                .or_else(|| icons::lookup::find_xdg_icon_in(&root, name, "bloom-dark", 16));
+            let path = found.unwrap_or_else(|| panic!("icon {name} 未解析"));
+            assert!(
+                path.ends_with(format!("bloom/actions/24/{name}.svg")),
+                "{path:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

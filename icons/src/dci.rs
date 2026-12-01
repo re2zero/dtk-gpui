@@ -454,6 +454,11 @@ mod tests {
 
     #[test]
     fn data_ref_and_symlinks() {
+        // symlink 遍历语义只有真实 bloom 打包产物能覆盖，无 bloom 跳过
+        // （合成的相对路径消解见 synthetic_dci_roundtrip_semantics）。
+        if skip_without_system_bloom() {
+            return;
+        }
         let files = any_system_dci();
         let path = &files[0];
         let dci = DciFile::from_file(path).unwrap();
@@ -507,7 +512,13 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_and_version() {
-        let mut raw = std::fs::read(any_system_dci()[0].clone()).unwrap();
+        // 只需要一份真实 DCI 字节做翻转实验：用内嵌资产（任何机器都有，不依赖 bloom）。
+        let mut raw = crate::bundled_icons()
+            .iter()
+            .find(|a| a.bytes.starts_with(b"DCI"))
+            .expect("内嵌资产必含 .dci")
+            .bytes
+            .to_vec();
         assert_eq!(
             DciFile::from_bytes(b"NOPE".to_vec()).unwrap_err(),
             DciError::Truncated { expected: 8, actual: 4 }
@@ -561,6 +572,18 @@ mod tests {
         let content: &[u8] = b"RIFFxxxxWEBP";
         buf.extend_from_slice(&(content.len() as i64).to_le_bytes());
         buf.extend_from_slice(content);
+
+        // /256/normal.light/alias.webp：Symlink 节点，data = 相对目标路径
+        // （bloom 打包别名即此形态；验证 symlinkTarget/dataRef 的相对消解）
+        buf.push(3u8); // Symlink
+        let mut name = b"alias.webp".to_vec();
+        name.resize(FILE_NAME_SIZE - 1, 0);
+        buf.extend_from_slice(&name);
+        buf.push(0);
+        let target: &[u8] = b"1.webp";
+        buf.extend_from_slice(&(target.len() as i64).to_le_bytes());
+        buf.extend_from_slice(target);
+
         let dir2_end = buf.len() as i64;
         // 回填 normal.light 的 dataSize（子区字节数）
         let inner: i64 = dir2_end - (size_pos2 + 8) as i64;
@@ -576,6 +599,28 @@ mod tests {
         assert_eq!(
             dci.data("/256/normal.light/1.webp"),
             Some(&b"RIFFxxxxWEBP"[..])
+        );
+
+        // symlink 语义（无 bloom 机器的覆盖来源）
+        let alias = "/256/normal.light/alias.webp";
+        assert_eq!(
+            dci.symlink_target(alias, true),
+            Some("1.webp".to_string()),
+            "originData=true 返回原始记录串"
+        );
+        assert_eq!(
+            dci.symlink_target(alias, false),
+            Some("/256/normal.light/1.webp".to_string()),
+            "相对目标按父目录消解为绝对路径"
+        );
+        assert_eq!(
+            dci.data_ref(alias),
+            Some(&b"RIFFxxxxWEBP"[..]),
+            "dataRef 穿透 symlink 取目标数据"
+        );
+        assert!(
+            dci.symlink_target("/256/normal.light/1.webp", true).is_none(),
+            "非 symlink 节点不得返回 target"
         );
     }
 }

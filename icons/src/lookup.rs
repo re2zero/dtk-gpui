@@ -161,11 +161,12 @@ const XDG_CONTEXTS: [&str; 9] = [
 /// XDG 图标查找：`<theme>/<context>/<size>/<name>.svg|.png`，
 /// 主题缺失回退 hicolor；size 目录取 ≥ 期望的最小值，否则最大。
 /// 解析 XDG 主题的 Inherits 链（含自身，去重，深度上限 8；解析失败只含自身）。
-fn xdg_theme_inherits(theme: &str) -> Vec<String> {
+/// 根目录可注入（生产 = `/usr/share/icons`，测试造 fixture 树）。
+fn xdg_theme_inherits_in(icons_root: &Path, theme: &str) -> Vec<String> {
     let mut chain = vec![theme.to_string()];
     let mut current = theme.to_string();
     for _ in 0..8 {
-        let index = PathBuf::from("/usr/share/icons").join(&current).join("index.theme");
+        let index = icons_root.join(&current).join("index.theme");
         let Ok(content) = std::fs::read_to_string(&index) else {
             break;
         };
@@ -208,13 +209,25 @@ fn xdg_theme_inherits(theme: &str) -> Vec<String> {
 }
 
 pub fn find_xdg_icon(icon_name: &str, theme: &str, size_pref: u32) -> Option<PathBuf> {
+    find_xdg_icon_in(Path::new("/usr/share/icons"), icon_name, theme, size_pref)
+}
+
+/// `find_xdg_icon` 的根目录可注入核心（测试/未来多根目录用）。
+/// 沿 `icons_root/<theme>/<context>/<size>/<name>.{svg,png}` 查找，
+/// Inherits 链从 `icons_root/<theme>/index.theme` 读取。
+pub fn find_xdg_icon_in(
+    icons_root: &Path,
+    icon_name: &str,
+    theme: &str,
+    size_pref: u32,
+) -> Option<PathBuf> {
     // XDG 图标主题规范：按 Inherits 继承链查找，最后回退 hicolor
     // （bloom-dark Inherits=bloom,bloom-classic；Qt/DTK 同样逐级回退）
-    let mut chain = xdg_theme_inherits(theme);
+    let mut chain = xdg_theme_inherits_in(icons_root, theme);
     chain.push("hicolor".to_string());
     for t in chain {
         for context in XDG_CONTEXTS {
-            let ctx_dir = PathBuf::from("/usr/share/icons").join(&t).join(context);
+            let ctx_dir = icons_root.join(&t).join(context);
             if !ctx_dir.is_dir() {
                 continue;
             }
@@ -909,7 +922,7 @@ mod tests {
         if skip_without_system_bloom() {
             return;
         }
-        let chain = xdg_theme_inherits("bloom-dark");
+        let chain = xdg_theme_inherits_in(Path::new("/usr/share/icons"), "bloom-dark");
         assert_eq!(chain.first().map(String::as_str), Some("bloom-dark"));
         assert!(chain.contains(&"bloom".to_string()), "chain: {chain:?}");
         let p = find_xdg_icon("search", "bloom-dark", 16).expect("继承链应命中 bloom 的 search.svg");
@@ -925,6 +938,50 @@ mod tests {
         }
         let p = find_xdg_icon("visibility", "bloom", 16).expect("应跨尺寸目录命中 visibility.svg");
         assert!(p.to_string_lossy().contains("24"), "{p:?}");
+    }
+
+    /// 临时目录造一棵最小 XDG 主题树（CI 无 bloom 也全量覆盖查找机制）。
+    fn temp_dir_unique(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "dtk-icons-fixture-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write_fixture(path: &Path, content: &[u8]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn find_xdg_icon_in_fixture_walks_chain_sizes_hicolor() {
+        let root = temp_dir_unique("xdg");
+        // bloom-dark Inherits=bloom；bloom 只在 actions/24 放 search.svg
+        //（按 16 请求 → 必须跨尺寸目录命中）
+        write_fixture(&root.join("bloom-dark/index.theme"), b"[Icon Theme]\nInherits=bloom\n");
+        write_fixture(&root.join("bloom/actions/24/search.svg"), b"<svg/>");
+        // bloom 没有 view-hidden → 链尾 hicolor 兜底
+        write_fixture(&root.join("hicolor/status/16/view-hidden.png"), b"png");
+
+        let chain = xdg_theme_inherits_in(&root, "bloom-dark");
+        assert_eq!(chain, vec!["bloom-dark".to_string(), "bloom".to_string()]);
+
+        let p = find_xdg_icon_in(&root, "search", "bloom-dark", 16)
+            .expect("继承链 + 跨尺寸目录应命中");
+        assert!(p.ends_with("bloom/actions/24/search.svg"), "{p:?}");
+
+        let p = find_xdg_icon_in(&root, "view-hidden", "bloom-dark", 16)
+            .expect("hicolor 兜底应命中");
+        assert!(p.ends_with("hicolor/status/16/view-hidden.png"), "{p:?}");
+
+        assert!(find_xdg_icon_in(&root, "__no_such_icon_zz__", "bloom-dark", 16).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
