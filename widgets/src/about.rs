@@ -128,14 +128,34 @@ pub const ABOUT_RED_DOT_SIZE: f64 = 10.0;
 pub const ABOUT_RED_DOT_DIAMETER: f64 = 4.0;
 
 /// 「Version」小标题（`QObject::tr("Version")`，oracle 未加载翻译）。
+/// T19 i18n key：渲染走 `widgets::i18n::t(ABOUT_VERSION_KEY)`。
+pub const ABOUT_VERSION_KEY: &str = "dtk.about.version";
+
+#[deprecated(note = "改用 ABOUT_VERSION_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const ABOUT_VERSION_TIP: &str = "Version";
 /// 「Homepage」小标题。
+/// T19 i18n key：渲染走 `widgets::i18n::t(ABOUT_HOMEPAGE_KEY)`。
+pub const ABOUT_HOMEPAGE_KEY: &str = "dtk.about.homepage";
+
+#[deprecated(note = "改用 ABOUT_HOMEPAGE_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const ABOUT_HOMEPAGE_TIP: &str = "Homepage";
 /// 「Description」小标题。
+/// T19 i18n key：渲染走 `widgets::i18n::t(ABOUT_DESCRIPTION_KEY)`。
+pub const ABOUT_DESCRIPTION_KEY: &str = "dtk.about.description";
+
+#[deprecated(note = "改用 ABOUT_DESCRIPTION_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const ABOUT_DESCRIPTION_TIP: &str = "Description";
 /// 「Acknowledgements」小标题。
+/// T19 i18n key：渲染走 `widgets::i18n::t(ABOUT_ACKNOWLEDGEMENTS_KEY)`。
+pub const ABOUT_ACKNOWLEDGEMENTS_KEY: &str = "dtk.about.acknowledgements";
+
+#[deprecated(note = "改用 ABOUT_ACKNOWLEDGEMENTS_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const ABOUT_ACKNOWLEDGEMENTS_TIP: &str = "Acknowledgements";
 /// 「License」小标题。
+/// T19 i18n key：渲染走 `widgets::i18n::t(ABOUT_LICENSE_KEY)`。
+pub const ABOUT_LICENSE_KEY: &str = "dtk.about.license";
+
+#[deprecated(note = "改用 ABOUT_LICENSE_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const ABOUT_LICENSE_TIP: &str = "License";
 /// Features 链接文本。
 pub const ABOUT_FEATURE_TEXT: &str = "Features";
@@ -486,7 +506,7 @@ impl RenderOnce for AboutDialog {
             }
             el
         };
-        let tip = move |text: &'static str| {
+        let tip = move |text: SharedString| {
             div()
                 .h(px_s(ABOUT_TIP_LINE_HEIGHT))
                 .flex()
@@ -512,7 +532,7 @@ impl RenderOnce for AboutDialog {
             .flex()
             .flex_col()
             .pr(px_s(ABOUT_RIGHT_MARGIN))
-            .child(tip(ABOUT_VERSION_TIP))
+            .child(tip(crate::i18n::t(ABOUT_VERSION_KEY).into()))
             .child(
                 div()
                     .h(px_s(ABOUT_LABEL_LINE_HEIGHT))
@@ -536,7 +556,7 @@ impl RenderOnce for AboutDialog {
         }
         right_col = right_col
             .child(div().h(px_s(ABOUT_FEATURE_GAP)))
-            .child(tip(ABOUT_HOMEPAGE_TIP))
+            .child(tip(crate::i18n::t(ABOUT_HOMEPAGE_KEY).into()))
             .child(link_label(
                 "website-link",
                 self.website_name.clone(),
@@ -544,11 +564,11 @@ impl RenderOnce for AboutDialog {
                 on_link.clone(),
             ))
             .child(div().h(px_s(ABOUT_SECTION_GAP)))
-            .child(tip(ABOUT_DESCRIPTION_TIP))
+            .child(tip(crate::i18n::t(ABOUT_DESCRIPTION_KEY).into()))
             .child(label(self.description.clone()));
         if self.acknowledgement_visible {
             right_col = right_col.child(div().h(px_s(ABOUT_SECTION_GAP)));
-            right_col = right_col.child(tip(ABOUT_ACKNOWLEDGEMENTS_TIP));
+            right_col = right_col.child(tip(crate::i18n::t(ABOUT_ACKNOWLEDGEMENTS_KEY).into()));
             let ack_text = self
                 .acknowledgement
                 .clone()
@@ -573,7 +593,7 @@ impl RenderOnce for AboutDialog {
             if !license.is_empty() {
                 right_col = right_col
                     .child(div().h(px_s(ABOUT_SECTION_GAP)))
-                    .child(tip(ABOUT_LICENSE_TIP))
+                    .child(tip(crate::i18n::t(ABOUT_LICENSE_KEY).into()))
                     .child(label(license));
             }
         }
@@ -1580,11 +1600,17 @@ mod tests {
         );
         // 缺省英文文案（QObject::tr 未加载翻译时的 oracle 输出）
         assert_eq!(ABOUT_ACKNOWLEDGEMENT_TEXT, "Sincerely appreciate the open-source software used.");
-        assert_eq!(ABOUT_VERSION_TIP, "Version");
-        assert_eq!(ABOUT_HOMEPAGE_TIP, "Homepage");
-        assert_eq!(ABOUT_DESCRIPTION_TIP, "Description");
-        assert_eq!(ABOUT_ACKNOWLEDGEMENTS_TIP, "Acknowledgements");
-        assert_eq!(ABOUT_LICENSE_TIP, "License");
+        #[allow(deprecated)]
+        {
+            assert_eq!(ABOUT_VERSION_TIP, "Version");
+            assert_eq!(ABOUT_HOMEPAGE_TIP, "Homepage");
+            assert_eq!(ABOUT_DESCRIPTION_TIP, "Description");
+            assert_eq!(ABOUT_ACKNOWLEDGEMENTS_TIP, "Acknowledgements");
+            assert_eq!(ABOUT_LICENSE_TIP, "License");
+        }
+        // T19：key 与旧 tips 一一对应（en 值 = 旧基线）。
+        assert_eq!(ABOUT_VERSION_KEY, "dtk.about.version");
+        assert_eq!(ABOUT_LICENSE_KEY, "dtk.about.license");
         assert_eq!(ABOUT_FEATURE_TEXT, "Features");
         assert_eq!(ABOUT_OPEN_SOURCE_WORDS, "open-source software");
         // 两种 license_enabled 语义共享同一文本（链接化在渲染层）

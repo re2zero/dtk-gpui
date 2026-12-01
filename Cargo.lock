@@ -7638,7 +7638,9 @@ dependencies = [
  "image",
  "log",
  "raw-window-handle",
+ "rust-i18n",
  "serde_json",
+ "sys-locale",
  "theme",
  "x11rb",
 ]

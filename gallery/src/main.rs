@@ -105,6 +105,9 @@ fn main() {
                     ..FontConfig::system()
                 },
             );
+            // T19/T21：文案走 i18n；默认 zh-CN（DTK 视觉 oracle 基线），
+            // DTK_LOCALE 环境变量可覆盖（--locale 参数在 T21 接入 CLI）。
+            widgets::i18n::set_locale(&std::env::var("DTK_LOCALE").unwrap_or_else(|_| "zh-CN".into()));
             DtkIconState::init(cx);
 
             let options = WindowOptions {

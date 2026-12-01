@@ -103,8 +103,16 @@ pub const DIALOG_ICON_SIZE: f64 = 32.0;
 /// 标题栏图标尺寸：紧凑模式。
 pub const DIALOG_ICON_SIZE_COMPACT: f64 = 24.0;
 /// DInputDialog 确定按钮文本（QApplication::translate("DInputDialog","Confirm")）。
+/// T19 i18n key：渲染走 `widgets::i18n::t(INPUT_DIALOG_OK_KEY)`。
+pub const INPUT_DIALOG_OK_KEY: &str = "dtk.dialog.ok";
+
+#[deprecated(note = "改用 INPUT_DIALOG_OK_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const INPUT_DIALOG_OK_TEXT: &str = "确定";
 /// DInputDialog 取消按钮文本（translate("DInputDialog","Cancel")）。
+/// T19 i18n key：渲染走 `widgets::i18n::t(INPUT_DIALOG_CANCEL_KEY)`。
+pub const INPUT_DIALOG_CANCEL_KEY: &str = "dtk.dialog.cancel";
+
+#[deprecated(note = "改用 INPUT_DIALOG_CANCEL_KEY + widgets::i18n::t()；下一里程碑删除")]
 pub const INPUT_DIALOG_CANCEL_TEXT: &str = "取消";
 /// DLineEdit 清除钮热区宽（Qt QLineEditIconButton 26×22，oracle T50）。
 pub const DIALOG_CLEAR_BUTTON_WIDTH: f64 = 26.0;
@@ -887,6 +895,13 @@ impl RenderOnce for Dialog {
 
 /// DInputDialog 按钮规格：`(文本, 类型, 是否默认)`——两钮均 Normal，确定默认
 /// （dinputdialog.cpp：`addButtons({"Cancel","Confirm"})` + `setDefaultButton(1)`）。
+/// 按钮规格的 i18n key 版（T19）：文本由渲染层 `t()` 解析。
+pub fn input_dialog_button_spec_keys() -> [(&'static str, DialogButtonKind, bool); 2] {
+    [(INPUT_DIALOG_CANCEL_KEY, DialogButtonKind::Normal, false),
+     (INPUT_DIALOG_OK_KEY, DialogButtonKind::Normal, true)]
+}
+
+#[deprecated(note = "改用 input_dialog_button_spec_keys()；下一里程碑删除")]
 pub fn input_dialog_button_specs() -> [(&'static str, DialogButtonKind, bool); 2] {
     [
         (INPUT_DIALOG_CANCEL_TEXT, DialogButtonKind::Normal, false),
@@ -1018,7 +1033,10 @@ impl RenderOnce for InputDialog {
         if let Some(message) = self.message {
             dialog = dialog.message(message);
         }
-        for (i, (text, kind, is_default)) in input_dialog_button_specs().into_iter().enumerate() {
+        for (i, (key, kind, is_default)) in
+            input_dialog_button_spec_keys().into_iter().enumerate()
+        {
+            let text = crate::i18n::t(key);
             let callback = if i == 1 {
                 self.on_accept.clone()
             } else {
@@ -1222,9 +1240,16 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn dialogs_input_dialog_button_specs() {
         // dinputdialog.cpp：Cancel + Confirm，均 Normal，默认按钮下标 1
         let specs = input_dialog_button_specs();
+        // T19：key 版与旧文本版结构一致。
+        let keyed = input_dialog_button_spec_keys();
+        assert_eq!(keyed[0].0, INPUT_DIALOG_CANCEL_KEY);
+        assert_eq!(keyed[1].0, INPUT_DIALOG_OK_KEY);
+        assert_eq!((keyed[0].1, keyed[0].2), (specs[0].1, specs[0].2));
+        assert_eq!((keyed[1].1, keyed[1].2), (specs[1].1, specs[1].2));
         assert_eq!(specs[0].0, INPUT_DIALOG_CANCEL_TEXT);
         assert_eq!(specs[0].1, DialogButtonKind::Normal);
         assert!(!specs[0].2);

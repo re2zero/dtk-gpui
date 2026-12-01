@@ -5,6 +5,9 @@
 
 mod flags;
 
+// i18n! 须在 crate root 展开（生成 _rust_i18n_t 后端）；目录 widgets/locales/。
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod about;
 pub mod alert;
 pub mod buttons;
@@ -14,6 +17,7 @@ pub mod edits;
 pub mod effects;
 pub mod filedialog;
 pub mod floating;
+pub mod i18n;
 pub mod imageviewer;
 pub mod inputs;
 pub mod listview;
@@ -68,7 +72,8 @@ pub use alert::{
 pub use dialogs::{
     dialog_button_gap, dialog_frame_color, dialog_height_for, dialog_icon_size_for,
     dialog_line_color, dialog_message_color, dialog_separator_height_for, dialog_title_color,
-    dialog_titlebar_height_for, dialog_width_for, input_dialog_button_specs, line_offset_in_slot,
+    dialog_titlebar_height_for, dialog_width_for, input_dialog_button_spec_keys,
+    input_dialog_button_specs, line_offset_in_slot,
     Dialog, DialogButton, DialogButtonKind, Frame, HorizontalLine, InputDialog, VerticalLine,
     CONTENTS_MARGINS, CONTENTS_SPACING, DIALOG_BORDER_RADIUS, DIALOG_BUTTON_MARGIN, DIALOG_BUTTON_SPACING, DIALOG_CLOSE_ICON_SIZE, DIALOG_CLOSE_RADIUS,
     DIALOG_CLOSE_SIZE, DIALOG_CONTENT_MARGIN, DIALOG_CONTENT_SPACING, DIALOG_DEFAULT_HEIGHT,

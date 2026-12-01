@@ -628,7 +628,25 @@ impl FileSidebarKey {
         Self::Computer,
     ];
 
-    /// 侧栏标签。
+    /// 侧栏标签 i18n key（T19）：渲染走 `widgets::i18n::t(self.label_key())`。
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Recent => "dtk.file_dialog.sidebar.recent",
+            Self::Home => "dtk.file_dialog.sidebar.home",
+            Self::Desktop => "dtk.file_dialog.sidebar.desktop",
+            Self::Documents => "dtk.file_dialog.sidebar.documents",
+            Self::Pictures => "dtk.file_dialog.sidebar.pictures",
+            Self::Videos => "dtk.file_dialog.sidebar.videos",
+            Self::Music => "dtk.file_dialog.sidebar.music",
+            Self::Downloads => "dtk.file_dialog.sidebar.downloads",
+            Self::Trash => "dtk.file_dialog.sidebar.trash",
+            Self::SnapDrop => "dtk.file_dialog.sidebar.snap_drop",
+            Self::Computer => "dtk.file_dialog.sidebar.computer",
+        }
+    }
+
+    /// 侧栏标签（旧中文硬编码；T19 起 deprecated，渲染改走 label_key + t()）。
+    #[deprecated(note = "改用 label_key() + widgets::i18n::t()；下一里程碑删除")]
     pub fn label(self) -> &'static str {
         match self {
             Self::Recent => "最近访问",
@@ -2066,7 +2084,7 @@ impl RenderOnce for FileDialog {
                         .text_size(fd_px(FD_SIDEBAR_FONT_SIZE * s))
                         .line_height(fd_px(FD_LINE_HEIGHT * s))
                         .text_color(fg)
-                        .child(key.label()),
+                        .child(crate::i18n::t(key.label_key())),
                 )
                 .into_any_element();
             std::iter::once(item).chain(divider)
@@ -2795,7 +2813,13 @@ mod tests {
     #[test]
     fn filedialog_sidebar_labels_and_paths() {
         assert_eq!(FD_SIDEBAR_COUNT, 11);
+        #[allow(deprecated)]
         let labels: Vec<&str> = FileSidebarKey::ALL.iter().map(|k| k.label()).collect();
+        // T19：label_key 与旧中文标签一一对应（zh-CN 值 = 旧基线）。
+        assert_eq!(
+            FileSidebarKey::Recent.label_key(),
+            "dtk.file_dialog.sidebar.recent"
+        );
         assert_eq!(
             labels,
             vec![

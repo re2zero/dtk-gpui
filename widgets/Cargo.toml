@@ -8,6 +8,8 @@ description = "DTK widgets re-implemented on GPUI Kit"
 [dependencies]
 gpui-kit.workspace = true
 log = "0.4"
+rust-i18n = "4.2"
+sys-locale = "0.3"
 serde_json.workspace = true
 image.workspace = true
 dirs = "6"
