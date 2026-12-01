@@ -33,11 +33,11 @@
 //!   用 BoxShadow radius 20 / offset (0,4) / normal α .35 / active α .6 近似，
 //!   24px 透明边距是 DXcb 的 shadowRadius+offset 语义，边缘 24px 内逐像素标定）。
 //!   最大化/全屏：圆角与阴影消失。
-//!   窗口**形状**由 [`crate::window_shape`] 在 X11 上设置 XShape（DXcb 的
-//!   `windowRadius` → `xcb_shape_mask` 同机制）：gpui-pre 的 `ContentMask`
-//!   没有圆角字段，`rounded()` + `overflow_hidden()` 只能裁矩形，标题栏等
-//!   子视图的方形底色会盖住四角。`WindowFrame::top_level()` 渲染时按当前
-//!   尺寸/圆角同步形状，最大化/全屏（radius 0）撤销。
+//!   窗口**装饰协议**由 [`crate::window_shape`] 在 X11 上声明（`_MOTIF_WM_HINTS`
+//!   decorations=0 + `_DEEPIN_FORCE_DECORATE`/`_DEEPIN_NO_TITLEBAR`，对齐真实
+//!   DTK 应用）："本窗口自带 client 装饰"，deepin-kwin 不补画服务端标题栏。
+//!   四角视觉靠客户端 `rounded()` AA + 合成器 alpha 混合（不再用 XShape 掩膜，
+//!   1-bit 掩膜会裁掉渐变尾）。
 //! - **独立演示标题栏**（collections ExampTitlebar）：顶部圆角 **18**（字面量）、
 //!   1px FrameBorder 画在内容之上、溢出按圆角裁切（关闭钮悬停底色被裁）。
 //! - **全屏自动隐藏**（`setAutoHideOnFullscreen`）：全屏时标题栏高 0；
@@ -220,6 +220,19 @@ pub fn window_button_size_for(mode: SizeMode) -> f64 {
 /// 窗口圆角：最大化/全屏时为 0（DXcb 取消圆角），否则 [`WINDOW_RADIUS`]（12）。
 pub fn window_radius_for(_mode: SizeMode, maximized: bool, fullscreen: bool) -> f64 {
     if maximized || fullscreen { 0.0 } else { WINDOW_RADIUS }
+}
+
+/// 顶窗当前生效圆角（实时值）：Linux 跟随系统 DTK/WindowRadius（与 XShape
+/// 同源），其他平台用 [`WINDOW_RADIUS`]。标题栏自身顶部圆角与它同值，
+/// 底色才不会在四角盖住窗口底的 AA 圆弧。
+#[cfg(target_os = "linux")]
+pub fn live_window_radius() -> f64 {
+    crate::window_shape::current_window_radius()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn live_window_radius() -> f64 {
+    WINDOW_RADIUS
 }
 
 /// 窗口壳几何：(圆角, 阴影边距, 是否画阴影)。
@@ -810,6 +823,7 @@ fn window_button_element(
     button: WindowButton,
     size: f64,
     maximized: bool,
+    corner_tr: f64,
     callback: Option<Callback>,
     window: &mut Window,
     cx: &mut App,
@@ -834,6 +848,9 @@ fn window_button_element(
         .h(px(size as f32))
         .flex_shrink_0()
         .cursor_pointer()
+        // 行末按钮贴窗口右上角：悬停底色补圆角（不圆会把方色块伸出窗口
+        // AA 圆弧之外；XShape 掩膜已外扩不再代为裁切）。
+        .when(corner_tr > 0.0, |d| d.rounded_tr(px(corner_tr as f32)))
         .when_some(bg, |d, c| d.bg(c.to_hsla()))
         .on_hover({
             let id = bid.clone();
@@ -1108,6 +1125,14 @@ impl RenderOnce for Titlebar {
         let height = self
             .height
             .unwrap_or_else(|| titlebar_height_for(mode));
+        // 标题栏自身的顶部圆角（顶窗四角对齐）：与窗口 XShape 圆角同源同值。
+        // 底色若不圆，会在四角盖住窗口底色的 AA 圆弧，露出方角。页内演示窗
+        // （framed=ExampTitlebar 18）与最大化/全屏（radius 0）走原有路径。
+        let bar_corner = if self.transparent || self.framed || self.maximized || self.fullscreen {
+            0.0
+        } else {
+            live_window_radius()
+        };
         let left_width = self.left_width();
         let right_width = self.right_width(mode);
         let (inset_l, inset_r) = titlebar_center_insets(left_width, right_width);
@@ -1260,7 +1285,7 @@ impl RenderOnce for Titlebar {
         } else {
             buttons.retain(|b| *b != WindowButton::QuitFull);
         }
-        for button in &buttons {
+        for (i, button) in buttons.iter().enumerate() {
             let cb = match button {
                 WindowButton::Menu => self.on_menu.clone(),
                 WindowButton::Min => self.on_min.clone(),
@@ -1268,11 +1293,14 @@ impl RenderOnce for Titlebar {
                 WindowButton::QuitFull => self.on_quit_full.clone(),
                 WindowButton::Close => self.on_close.clone(),
             };
+            // 只有行末（最贴窗口右上角）的按钮需要悬停底色圆角。
+            let corner_tr = if i + 1 == buttons.len() { bar_corner } else { 0.0 };
             right_area = right_area.child(window_button_element(
                 &id,
                 *button,
                 button_size,
                 self.maximized,
+                corner_tr,
                 cb,
                 window,
                 cx,
@@ -1327,6 +1355,10 @@ impl RenderOnce for Titlebar {
                 move |_, _, cx: &mut App| remove_flag(&id, "drag-ready", cx)
             })
             .when(!self.transparent, |d| d.bg(p.base().to_hsla()))
+            .when(bar_corner > 0.0, |d| {
+                d.rounded_tl(px(bar_corner as f32))
+                    .rounded_tr(px(bar_corner as f32))
+            })
             .when(framed, |d| {
                 // collections ExampTitlebar：顶部圆角 18 + 1px FrameBorder 画在
                 // **内容之上**（`rect().adjusted(0,0,-1,-1)` 不挤压布局），
@@ -1350,6 +1382,7 @@ impl RenderOnce for Titlebar {
                         .top(px(0.))
                         .bottom(px(0.))
                         .w(px(width as f32))
+                        .when(bar_corner > 0.0, |d| d.rounded_tl(px(bar_corner as f32)))
                         .bg(titlebar_sidebar_strip_color(&p).to_hsla()),
                 )
             })
@@ -2034,18 +2067,16 @@ impl RenderOnce for WindowFrame {
         let (radius, margin, shadow) = window_shell_metrics(base_radius, maximized, fullscreen);
         let margin = self.margin.unwrap_or(margin);
         let shadow = shadow && self.shadow;
-        // 真实顶窗：把 X11 窗口形状裁成圆角（DTK DXcb 的 `windowRadius` 同款
-        // 机制）。gpui-pre 的 ContentMask 没有圆角，仅靠 `rounded` +
-        // `overflow_hidden` 只能裁矩形——标题栏/窗口按钮的方形底色会盖住四角。
-        // 所有基于 widgets 的应用只要用 `WindowFrame::top_level()` 就自动生效；
-        // 最大化/全屏时 radius = 0，形状退化成整窗矩形（与 DXcb 一样不平移
-        // 形状，避免合成器把"无形状"当成空区域）。
+        // 真实顶窗：声明"自带 client 装饰"（Motif hints + _DEEPIN_* 属性，
+        // 对齐真实 DTK 应用），deepin-kwin 不补画服务端标题栏；同时跟踪几何
+        // 变化。所有基于 widgets 的应用只要用 `WindowFrame::top_level()` 就
+        // 自动生效；四角视觉由下方 `rounded` AA + 合成器混合承担。
         #[cfg(target_os = "linux")]
         if self.top_level {
             crate::window_shape::ensure_watcher(cx);
             if crate::window_shape::sync_window_radius(window, radius) {
                 // 几何变化（最大化/还原/resize）后补一帧：新尺寸的完整帧
-                // 一定上屏，也按最终 viewport 再同步一次形状。
+                // 一定上屏。
                 crate::window_shape::schedule_settle_repaint(cx);
             }
         }

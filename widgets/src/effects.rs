@@ -499,7 +499,13 @@ fn push_water_layer(
     let mut first = true;
     while x < rx {
         let half = ry * (1.0 - (x / rx).powi(2)).max(0.0).sqrt();
-        let top = (cy - half).max(water_surface_y(cx + x, layer_x, wave_w, wave_h, level_y));
+        // 顶边同时钳到椭圆**纵范围** [cy−half, cy+half]：水面低于椭圆下缘时
+        // （低值，如 0% 的 level_y=0.9h），边缘列的水面 y 超出椭圆——此前只钳
+        // 上界，多边形顶边伸到圆外，水色漏在圆框左下/右下角外。钳到 cy+half
+        // 后这些列的截面积退化成 0，与下缘弧线重合，不再外漏。
+        let top = (cy - half)
+            .max(water_surface_y(cx + x, layer_x, wave_w, wave_h, level_y))
+            .min(cy + half);
         let p = point(px((ox + cx + x) as f32), px((oy + top) as f32));
         if first {
             b.move_to(p);

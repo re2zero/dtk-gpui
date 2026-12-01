@@ -138,9 +138,14 @@ pub(crate) fn build_effects_page(
             .into_any_element()
     })
     .size(360., 32.)
-    .content_length(tick_len)
     .direction(tick_direction)
     .playing(tick_playing);
+    // content_length 是**滚动轴方向**的自然长度：水平用文本宽；垂直若也传
+    // 宽度（≈430px），副本会变成 430px 高、文本居中在视口外——跑马灯条整条
+    // 空白。垂直不传，回落到视口高（32px，Qt 内容等于视口时的默认）。
+    if tick_direction.is_horizontal() {
+        tick = tick.content_length(tick_len);
+    }
     // 截图模式固定相位（t=0.4 → 主副本 144px），与 C++ 探针的位移规则同源。
     if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
         tick = tick.phase(0.4);

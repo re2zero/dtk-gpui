@@ -1,33 +1,35 @@
-//! 顶窗圆角：X11 XShape 窗口形状 + 系统圆角设置（对齐 DTK DXcb 的 `windowRadius`）。
+//! 顶窗圆角：窗管装饰协议（抑制服务端标题栏）+ 系统圆角设置跟踪（对齐 DTK
+//! DXcb 的 `windowRadius`）+ 顶窗几何变化检测（驱动过渡后补帧）。
 //!
-//! 背景：gpui-pre 0.3.14 的 [`ContentMask`] 只有矩形 `bounds`，没有圆角字段
-//! ——`rounded()` + `overflow_hidden()` 只能把子元素裁到矩形。窗口壳的圆角
-//! 背景由 `WindowFrame` 自己画成圆角 quad，但标题栏/窗口按钮这些子视图仍会
-//! 在四角画出方形底色，结果就是"方形窗口里画了一道圆角线"。
+//! 圆角的**视觉**完全由客户端绘制（`WindowFrame` 的 `rounded` + AA 圆弧
+//! 边框、标题栏/按钮的圆角底色）叠加在 ARGB 缓冲上，由合成器按 alpha
+//! 混合——整条弧边是逐像素渐变。曾在此提交 XShape 1-bit 掩膜（羽化安全
+//! 外推），真机实验证明有害无益：1-bit 掩膜没有半透明，切点之外的 AA
+//! 渐变尾被整段裁掉，弧边发硬成锯齿；且最大化→还原后掩膜与重绘存在竞态，
+//! 弧边会再次变硬（真机复现的"还原后锯齿"）。形状提交已整体移除，"自带
+//! 装饰"改由属性声明（见下）。
 //!
-//! DTK 在 X11 上不靠客户端裁子元素：DXcb 把 `windowRadius` 变成
-//! `QPainterPath` 再调 `xcb_shape_mask`，由 X 服务端/合成器把**整窗**裁成
-//! 圆角（本机 `libdxcb.so` 的导入表里可直接看到 `xcb_shape_mask` /
-//! `xcb_shape_rectangles`）。本模块用同一机制：
+//! 抑制服务端装饰（SSD/双标题）的通道：
 //!
-//! 1. 圆角矩形按行分解成 1px 高矩形（1 bit 形状，等价 QRegion 扫描线）；
-//! 2. 同时设置 `ShapeBounding`（可见区域）与 `ShapeInput`（命中区域，
-//!    角外点击穿透到下层窗口，与 DXcb 的 `setShapePath(input, bounding)` 一致）；
-//! 3. **始终**保留形状：最大化/全屏时用整窗矩形（radius 0），与 DXcb
-//!    `addRoundedRect(rect, 0, 0)` 的行为一致，不做"撤销形状"（避免合成器
-//!    把无 shape 误判成空区域）。
+//! 1. `_MOTIF_WM_HINTS`（flags=2, decorations=0）：所有主流窗管的通用开关；
+//! 2. `_DEEPIN_FORCE_DECORATE=1` + `_DEEPIN_NO_TITLEBAR=1`：DXcb 与
+//!    deepin-kwin 的私有协议（xprop 实测真实 DTK 应用窗口都带）。仅靠
+//!    Motif hints，deepin-kwin 在最大化时仍会补画服务端标题栏。
+//!
+//! 没有 XShape 后合成器仍按 ARGB alpha 混合整个窗口，透明角正常透出桌面；
+//! 无合成器时（DDE 性能模式）alpha 不参与混合、透明角发黑，由圆角探测
+//! 返回 0（方角）兜底，与 DXcb 的回退一致。
 //!
 //! 圆角值来源与 DTK 一致：XSettings `DTK/WindowRadius`（Control Center 可调；
-//! `DXCBPlatformInterface::windowRadius(int)` 反汇编确认它读的正是这个键），
-//! 上限 18（chameleon `qMin(theme->windowRadius(), 18)`）。没有合成器时
-//! （DDE 性能模式/关闭窗口特效）返回 0 = 方角——DXcb 在没有合成器时会回退到
-//! 不带圆角的服务端装饰。设置变化由一个低频后台探测（500ms）发现并触发
-//! 重绘，与 DTK 的 `windowRadiusChanged` 实时刷新等价。
+//! DXcb 读的正是这个键），上限 18（chameleon `qMin(theme->windowRadius(),
+//! 18)`）。没有合成器时（DDE 性能模式/关闭窗口特效）返回 0 = 方角。设置
+//! 变化由一个低频后台探测（500ms）发现并触发重绘，与 DTK 的
+//! `windowRadiusChanged` 实时刷新等价。
 //!
 //! 另外，顶窗几何变化（最大化/还原/resize）后会在过渡结束时补一帧
 //! （[`schedule_settle_repaint`]）：在 ARGB + NVIDIA + kwin 上出现过最大化
 //! 后窗口只剩透明缓冲、直到下一次输入才重绘的现象；补一帧保证新尺寸的完整
-//! 帧一定被呈现，也保证形状/布局按最终 viewport 再同步一次。
+//! 帧一定被呈现，也让布局按最终 viewport 再稳定一次。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,9 +38,8 @@ use std::time::Duration;
 
 use gpui_kit::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use x11rb::connection::Connection;
-use x11rb::protocol::shape::{self, SK, SO};
-use x11rb::protocol::xproto::{AtomEnum, ClipOrdering, Rectangle};
+use x11rb::connection::Connection as _;
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 /// 系统圆角上限（`PM_TopLevelWindowRadius`；chameleon 把主题值钳到 18）。
@@ -61,7 +62,7 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 /// 已排队一次"过渡后补帧"，避免连续 resize 每帧都排任务。
 static SETTLE_REPAINT_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// 一个 X11 顶窗最近一次成功应用的形状参数（设备像素）。
+/// 一个 X11 顶窗最近一次记录的几何/圆角参数（设备像素）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Applied {
     width: u32,
@@ -71,12 +72,12 @@ struct Applied {
 
 #[derive(Default)]
 struct ShapeState {
-    conn: Option<RustConnection>,
+    conn: Option<(RustConnection, usize)>,
     applied: HashMap<u32, Applied>,
 }
 
 thread_local! {
-    /// gpui 的 X11 渲染在主线程；X 连接与形状缓存都按线程持有。
+    /// gpui 的 X11 渲染在主线程；X 连接与几何缓存都按线程持有。
     static STATE: RefCell<ShapeState> = RefCell::new(ShapeState::default());
 }
 
@@ -118,7 +119,7 @@ pub fn ensure_watcher(cx: &mut App) {
                 current = probe;
                 RADIUS_PX.store(probe, Ordering::Relaxed);
                 // AsyncApp::refresh → App::refresh_windows：让 WindowFrame 用
-                // 新圆角重绘，并同步窗口形状。
+                // 新圆角重绘。
                 cx.refresh();
             }
             cx.background_executor()
@@ -129,23 +130,20 @@ pub fn ensure_watcher(cx: &mut App) {
     .detach();
 }
 
-/// 把窗口裁剪成圆角矩形（顶窗壳用），返回本次是否更新了窗口形状。
+/// 记录顶窗的几何/圆角，首次见到窗口时写窗管装饰协议。
 ///
 /// `radius` 是逻辑像素（0 = 方角）；内部按窗口 scale factor 换成设备像素。
-/// 形状由 XShape 设置在**顶层窗口**上，与 DTK DXcb 的 `xcb_shape_mask` 同机制：
-/// gpui-pre 的 `ContentMask` 没有圆角，子视图的方形底色只能靠服务端裁掉。
+/// 不再提交 XShape（模块注释），此处的记录只用于检测几何/圆角变化。
 ///
-/// 幂等且廉价：同一窗口的几何与圆角未变化时直接返回，不发 X 请求。
-/// 返回值表示"几何/圆角变化且形状已成功应用"，调用方据此安排过渡后的补帧。
-/// 非 X11 平台（Wayland/macOS）是空操作，返回 false。
+/// 幂等且廉价：同一窗口的几何与圆角未变化时直接返回 false，不发 X 请求。
+/// 返回 true 表示几何/圆角变化，调用方据此安排过渡补帧。非 X11 平台
+/// （Wayland/macOS）是空操作，返回 false。
 pub fn sync_window_radius(window: &Window, radius: f64) -> bool {
     let Some(x_window) = x11_window_id(window) else {
         return false;
     };
     // 设备像素尺寸按 gpui 自己的算法（`to_device_pixels`：
-    // round(logical × scale)，f32 运算）从 viewport 复算，而不是在另一条 X
-    // 连接上 get_geometry——跨连接的请求没有顺序保证，resize 后可能读到旧
-    // 尺寸并把错误形状缓存下来。viewport 滞后一帧时也只是晚一帧修正。
+    // round(logical × scale)，f32 运算）从 viewport 复算。
     let scale = window.scale_factor();
     let viewport = window.viewport_size();
     let device_w = (f32::from(viewport.width) * scale).round().max(0.0) as u32;
@@ -167,29 +165,96 @@ pub fn sync_window_radius(window: &Window, radius: f64) -> bool {
 
     STATE.with(|state| {
         let mut state = state.borrow_mut();
-        if state.applied.get(&x_window) == Some(&wanted) {
+        let first_seen = !state.applied.contains_key(&x_window);
+        if !first_seen && state.applied.get(&x_window) == Some(&wanted) {
             return false;
         }
-        let Some(conn) = connection(&mut state) else {
+        if state.conn.is_none() {
+            match x11rb::connect(None) {
+                Ok((conn, screen)) => state.conn = Some((conn, screen)),
+                Err(err) => {
+                    log::warn!("x11: 无法建立 X 连接记录窗口几何（{err}）");
+                    return false;
+                }
+            }
+        }
+        let Some((conn, _screen)) = state.conn.as_mut() else {
             return false;
         };
-        match apply_shape(
-            conn,
-            x_window,
-            device_w as u16,
-            device_h as u16,
-            wanted.radius,
-        ) {
-            Ok(()) => {
-                state.applied.insert(x_window, wanted);
-                true
+        // 首次见到该窗口：对齐 DXcb 的窗管沟通协议。
+        if first_seen {
+            if let Err(err) = disable_server_decorations(conn, x_window) {
+                log::warn!("x11: 设置 Motif WM hints 失败（{err}），窗管可能补画标题栏");
             }
-            Err(err) => {
-                log::warn!("x11: 设置窗口圆角形状失败（{err}），保持方角");
-                false
+            if let Err(err) = set_deepin_decorate_props(conn, x_window) {
+                log::warn!("x11: 设置 _DEEPIN_* 装饰属性失败（{err}）");
             }
         }
+        // XShape 形状提交已整体移除（模块注释）：SSD 由 Motif hints +
+        // _DEEPIN_* 属性抑制；1-bit 掩膜只会裁掉 AA 渐变尾，且最大化→还原
+        // 后与重绘竞态让弧边再次发硬。这里只记录几何，变化时驱动补帧。
+        state.applied.insert(x_window, wanted);
+        true
     })
+}
+
+/// 写 `_DEEPIN_FORCE_DECORATE = 1` 与 `_DEEPIN_NO_TITLEBAR = 1`。
+///
+/// 这是 DXcb 与 deepin-kwin 之间的私有协议（真实 DTK 应用窗口上都带着这对
+/// 属性，xprop 实测文件管理器/控制中心）：向窗管声明"本窗口自带 client
+/// 装饰、不要画服务端标题栏"。仅靠 Motif hints（decorations=0）在
+/// deepin-kwin 上并不总是生效——最大化（radius 0，矩形形状）时仍会补画。
+fn set_deepin_decorate_props(conn: &RustConnection, x_window: u32) -> Result<(), String> {
+    let one = 1u32.to_ne_bytes();
+    for name in ["_DEEPIN_FORCE_DECORATE", "_DEEPIN_NO_TITLEBAR"] {
+        let Some(atom) = intern_atom(conn, name.as_bytes(), false) else {
+            return Err(format!("intern {name} 失败"));
+        };
+        conn.change_property(
+            x11rb::protocol::xproto::PropMode::REPLACE,
+            x_window,
+            atom,
+            AtomEnum::CARDINAL,
+            32,
+            1,
+            &one,
+        )
+        .map_err(|e| e.to_string())?
+        .check()
+        .map_err(|e| e.to_string())?;
+    }
+    conn.flush().map_err(|e| e.to_string())
+}
+
+/// 写 `_MOTIF_WM_HINTS`：flags = MWM_HINTS_DECORATIONS，decorations = 0。
+///
+/// 结构为 5 个 CARD32（flags / functions / decorations / input_mode / status），
+/// 只需前两个语义位。所有主流窗管（含 deepin-kwin）都以它判定是否绘制
+/// 服务端装饰。
+fn disable_server_decorations(conn: &RustConnection, x_window: u32) -> Result<(), String> {
+    let Some(atom) = intern_atom(conn, b"_MOTIF_WM_HINTS", false) else {
+        return Err("intern _MOTIF_WM_HINTS 失败".into());
+    };
+    let data: [u32; 5] = [2, 0, 0, 0, 0]; // flags = MWM_HINTS_DECORATIONS; decorations = 0
+    // change_property(format=32) 在这个版本吃原始字节流；CARD32 按本机字节序
+    //（X 连接握手时已声明 byte_order）。
+    let mut bytes = Vec::with_capacity(20);
+    for v in data {
+        bytes.extend_from_slice(&v.to_ne_bytes());
+    }
+    conn.change_property(
+        x11rb::protocol::xproto::PropMode::REPLACE,
+        x_window,
+        atom,
+        atom,
+        32,
+        5,
+        &bytes,
+    )
+    .map_err(|e| e.to_string())?
+    .check()
+    .map_err(|e| e.to_string())?;
+    conn.flush().map_err(|e| e.to_string())
 }
 
 /// 顶窗几何变化后补一帧（最大化/还原/resize 的收尾重绘）。
@@ -198,7 +263,7 @@ pub fn sync_window_radius(window: &Window, radius: f64) -> bool {
 /// 出现过最大化后窗口只剩透明缓冲、直到下一次输入才重绘的情况：服务端已经换
 /// 了新尺寸，最后一帧却没有上屏。这里在过渡结束后（150ms）刷新一次所有窗口，
 /// 确保新尺寸的完整帧被呈现，同时让 `WindowFrame` 按最终 viewport 再同步一次
-/// 窗口形状。连续 resize 只排队一次，避免每帧都补。
+/// 窗口几何。连续 resize 只排队一次，避免每帧都补。
 pub fn schedule_settle_repaint(cx: &mut App) {
     if SETTLE_REPAINT_PENDING.swap(true, Ordering::Relaxed) {
         return;
@@ -211,53 +276,6 @@ pub fn schedule_settle_repaint(cx: &mut App) {
         cx.refresh();
     })
     .detach();
-}
-
-fn connection(state: &mut ShapeState) -> Option<&RustConnection> {
-    if state.conn.is_none() {
-        match x11rb::connect(None) {
-            Ok((conn, _screen)) => state.conn = Some(conn),
-            Err(err) => {
-                log::warn!("x11: 无法建立 X 连接设置窗口圆角（{err}）");
-                return None;
-            }
-        }
-    }
-    state.conn.as_ref()
-}
-
-fn apply_shape(
-    conn: &RustConnection,
-    x_window: u32,
-    width: u16,
-    height: u16,
-    radius_dev: u16,
-) -> Result<(), x11rb::errors::ConnectionError> {
-    let rects = rounded_rect_rectangles(width, height, radius_dev);
-    if rects.is_empty() {
-        return Ok(());
-    }
-    shape::rectangles(
-        conn,
-        SO::SET,
-        SK::BOUNDING,
-        ClipOrdering::UNSORTED,
-        x_window,
-        0,
-        0,
-        &rects,
-    )?;
-    shape::rectangles(
-        conn,
-        SO::SET,
-        SK::INPUT,
-        ClipOrdering::UNSORTED,
-        x_window,
-        0,
-        0,
-        &rects,
-    )?;
-    conn.flush()
 }
 
 fn x11_window_id(window: &Window) -> Option<u32> {
@@ -405,174 +423,9 @@ pub(crate) fn parse_xsettings_int(data: &[u8], key: &str) -> Option<i32> {
     None
 }
 
-// ---------------------------------------------------------------------------
-// 圆角矩形 → XShape 区域
-// ---------------------------------------------------------------------------
-
-/// 圆角矩形 → 逐行 1px 矩形（XShape 区域）。
-///
-/// 与 gpui-pre Wayland 后端的 `add_rounded_rect`、Qt `QRegion(QPainterPath)`
-/// 的扫描线语义一致：每行取圆弧在该行的内缩，覆盖窗口可见区域一次。
-/// `radius = 0` 时退化成单个整窗矩形（最大化/全屏仍保留显式形状）。
-pub(crate) fn rounded_rect_rectangles(width: u16, height: u16, radius: u16) -> Vec<Rectangle> {
-    if width == 0 || height == 0 {
-        return Vec::new();
-    }
-    let radius = u32::from(radius)
-        .min(u32::from(width) / 2)
-        .min(u32::from(height) / 2);
-    if radius == 0 {
-        return vec![rect(0, 0, u32::from(width), u32::from(height))];
-    }
-
-    let mut rects = Vec::with_capacity((radius * 2 + 1) as usize);
-    for row in 0..radius {
-        if let Some(rect) = row_rect(width, radius, row, row) {
-            rects.push(rect);
-        }
-    }
-    // 上下两段圆弧之间是整宽直边。
-    let middle_height = u32::from(height) - radius * 2;
-    if middle_height > 0 {
-        rects.push(rect(0, radius, u32::from(width), middle_height));
-    }
-    for row in 0..radius {
-        // 底行与顶行关于窗口中线镜像。
-        let y = u32::from(height) - 1 - row;
-        if let Some(rect) = row_rect(width, radius, row, y) {
-            rects.push(rect);
-        }
-    }
-    rects
-}
-
-/// 圆弧第 `row` 行在高度 `y` 处的 1px 矩形；行的可用宽度为 0 时省略。
-fn row_rect(width: u16, radius: u32, row: u32, y: u32) -> Option<Rectangle> {
-    let inset = corner_inset(radius, row);
-    let row_width = u32::from(width) - inset * 2;
-    (row_width > 0).then(|| rect(inset, y, row_width, 1))
-}
-
-/// 半径 `radius` 的圆弧在第 `row` 行（自圆角边起算）的内缩像素。
-fn corner_inset(radius: u32, row: u32) -> u32 {
-    debug_assert!(row < radius);
-    let r = f64::from(radius);
-    let y = r - (f64::from(row) + 0.5);
-    let x = (r * r - y * y).max(0.0).sqrt();
-    (r - x - 0.5).ceil().max(0.0) as u32
-}
-
-fn rect(x: u32, y: u32, width: u32, height: u32) -> Rectangle {
-    Rectangle {
-        x: x.min(i16::MAX as u32) as i16,
-        y: y.min(i16::MAX as u32) as i16,
-        width: width.min(u32::from(u16::MAX)) as u16,
-        height: height.min(u32::from(u16::MAX)) as u16,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 把矩形集合画进 w×h 画布，返回每个像素被覆盖的次数。
-    fn coverage(rects: &[Rectangle], w: u16, h: u16) -> Vec<u32> {
-        let mut cover = vec![0u32; usize::from(w) * usize::from(h)];
-        for r in rects {
-            for y in r.y..r.y + r.height as i16 {
-                for x in r.x..r.x + r.width as i16 {
-                    let idx = usize::from(y as u16) * usize::from(w) + usize::from(x as u16);
-                    cover[idx] += 1;
-                }
-            }
-        }
-        cover
-    }
-
-    #[test]
-    fn zero_radius_is_single_full_rect() {
-        // 最大化/全屏：显式整窗矩形，而不是撤销形状。
-        let rects = rounded_rect_rectangles(800, 600, 0);
-        assert_eq!(rects.len(), 1);
-        let r = &rects[0];
-        assert_eq!((r.x, r.y, r.width, r.height), (0, 0, 800, 600));
-    }
-
-    #[test]
-    fn rounded_rect_covers_every_inside_pixel_exactly_once() {
-        let (w, h, r) = (100u16, 60u16, 12u16);
-        let rects = rounded_rect_rectangles(w, h, r);
-        let cover = coverage(&rects, w, h);
-        assert!(cover.iter().all(|&c| c <= 1), "圆角区域不能重叠");
-        // 每一行的覆盖区间 = [corner_inset, w - corner_inset)；角外（弧外）
-        // 的像素必须保持未覆盖，否则窗口角落会被画上棋盘状残片。
-        for row in 0..h {
-            let radius = u32::from(r);
-            let inset = if row < r {
-                corner_inset(radius, u32::from(row))
-            } else if u32::from(row) >= u32::from(h) - radius {
-                corner_inset(radius, u32::from(h - 1 - row))
-            } else {
-                0
-            };
-            for x in 0..w {
-                let expected = u32::from(x) >= inset && u32::from(x) < u32::from(w) - inset;
-                let got = cover[usize::from(row) * usize::from(w) + usize::from(x)] == 1;
-                assert_eq!(got, expected, "row={row} x={x} inset={inset}");
-            }
-        }
-    }
-
-    #[test]
-    fn corner_rows_are_inset_and_middle_is_full_width() {
-        let (w, h, r) = (100u16, 60u16, 12u16);
-        let rects = rounded_rect_rectangles(w, h, r);
-        // 首行两端各缩进，中间整宽。
-        let top = &rects[0];
-        assert!(top.x > 0 && top.width < w);
-        assert!(rects.iter().any(|x| x.y == r as i16 && x.x == 0 && x.width == w));
-        // 四角对称。
-        for row in 0..r {
-            let inset = corner_inset(u32::from(r), u32::from(row));
-            let top_row = rects.iter().find(|x| x.y == row as i16).unwrap();
-            let bottom_row = rects
-                .iter()
-                .find(|x| x.y == (h - 1 - row as u16) as i16)
-                .unwrap();
-            assert_eq!(top_row.x, inset as i16);
-            assert_eq!(bottom_row.x, inset as i16);
-            assert_eq!(top_row.width, bottom_row.width);
-        }
-    }
-
-    #[test]
-    fn radius_clamps_to_half_of_the_smaller_side() {
-        // 高 20、半径 12 → 实际半径 10，上下圆弧相接，不能出现负高度。
-        let (w, h) = (40u16, 20u16);
-        let rects = rounded_rect_rectangles(w, h, 12);
-        let cover = coverage(&rects, w, h);
-        assert!(cover.iter().all(|&c| c <= 1), "圆弧相接也不能重叠");
-        assert!(rects.iter().all(|r| r.height > 0));
-        // 中线处两段圆弧的行宽按半径 10 计算（首行内缩 7：ceil(10 − √(10²−9.5²) − 0.5)）。
-        assert_eq!(corner_inset(10, 0), 7);
-    }
-
-    #[test]
-    fn empty_size_yields_no_shape() {
-        assert!(rounded_rect_rectangles(0, 100, 12).is_empty());
-        assert!(rounded_rect_rectangles(100, 0, 12).is_empty());
-    }
-
-    #[test]
-    fn corner_inset_shrinks_with_depth() {
-        let r = 12;
-        let mut prev = u32::MAX;
-        for row in 0..r {
-            let inset = corner_inset(r, row);
-            assert!(inset <= prev, "圆弧内缩应随行号单调不增");
-            prev = inset;
-        }
-    }
 
     /// 按 XSETTINGS 格式拼一个只含 INTEGER 项的最小缓冲。
     fn xsettings_buffer(key: &str, value: i32) -> Vec<u8> {
