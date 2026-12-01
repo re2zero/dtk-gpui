@@ -33,6 +33,8 @@ pub mod window;
 #[cfg(target_os = "linux")]
 pub mod window_shape;
 
+// ABOUT_*_TIP 已 deprecated（T19 key 化）；兼容期保留 re-export。
+#[allow(deprecated)]
 pub use about::{
     about_acknowledgement_text, about_columns, about_label_color, about_link_color,
     about_red_dot_color, about_title_color, license_back_button_color, license_back_button_hover,
@@ -69,6 +71,9 @@ pub use alert::{
     ALERT_DEFAULT_DURATION_MS, ALERT_FONT_SIZE, ALERT_MAX_WIDTH_INSET,
 };
 
+// INPUT_DIALOG_*_TEXT / input_dialog_button_specs 已 deprecated（T19 key 化）；
+// 兼容期保留 re-export（#[allow] 必须挂在整条 use 上，花括号内不允许属性）。
+#[allow(deprecated)]
 pub use dialogs::{
     dialog_button_gap, dialog_frame_color, dialog_height_for, dialog_icon_size_for,
     dialog_line_color, dialog_message_color, dialog_separator_height_for, dialog_title_color,

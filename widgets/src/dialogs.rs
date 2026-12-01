@@ -902,6 +902,7 @@ pub fn input_dialog_button_spec_keys() -> [(&'static str, DialogButtonKind, bool
 }
 
 #[deprecated(note = "改用 input_dialog_button_spec_keys()；下一里程碑删除")]
+#[allow(deprecated)]
 pub fn input_dialog_button_specs() -> [(&'static str, DialogButtonKind, bool); 2] {
     [
         (INPUT_DIALOG_CANCEL_TEXT, DialogButtonKind::Normal, false),
