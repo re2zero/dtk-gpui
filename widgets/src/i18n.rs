@@ -57,6 +57,9 @@ pub fn detect_locale() -> String {
 }
 
 /// 归一化 locale：`zh_CN.UTF-8` → `zh-CN`；无语言部分 → ""。
+///
+/// `C` / `POSIX` / 单字母代码 = 环境未配置语言（CI/裸机常见 `LANG=C.UTF-8`），
+/// 归一化为 ""，由调用方回退 en/默认基线。
 fn normalize_locale(raw: &str) -> String {
     let core = raw.split('.').next().unwrap_or("").replace('_', "-");
     let mut parts = core.splitn(2, '-');
@@ -64,7 +67,7 @@ fn normalize_locale(raw: &str) -> String {
         return String::new();
     };
     let lang = lang.to_ascii_lowercase();
-    if lang.is_empty() {
+    if lang.len() < 2 || lang == "posix" {
         return String::new();
     }
     match parts.next() {
@@ -139,6 +142,11 @@ mod tests {
         assert_eq!(normalize_locale("en-US"), "en-US");
         assert_eq!(normalize_locale("EN"), "en");
         assert_eq!(normalize_locale(""), "");
+        // CI/裸机边界：LANG=C.UTF-8 / POSIX = 未配置语言，归一化为 ""。
+        assert_eq!(normalize_locale("C.UTF-8"), "");
+        assert_eq!(normalize_locale("C"), "");
+        assert_eq!(normalize_locale("POSIX"), "");
+        assert_eq!(normalize_locale("c"), "");
     }
 
     #[test]
