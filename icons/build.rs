@@ -86,12 +86,15 @@ fn main() {
             "{name}: sha256 不符 manifest（上游图标可能已更新，重跑 scripts/inventory-icons.sh）"
         );
 
-        let rel = canon
-            .strip_prefix(&manifest_dir)
-            .unwrap()
+        // 相对 assets/ 的路径 → include_bytes!(CARGO_MANIFEST_DIR + /assets/…)。
+        // Windows 的 canonicalize 返回 `\\?\` UNC 前缀路径，与字面 manifest_dir
+        // 不匹配；复用上面同一份 canon_assets 推导，跨平台安全。
+        let rel_from_assets = canon
+            .strip_prefix(&canon_assets)
+            .unwrap_or_else(|e| panic!("{name}: {file} 不在 assets/ 下: {e}"))
             .to_string_lossy()
             .replace('\\', "/");
-        let rel = format!("/{rel}");
+        let rel = format!("/assets/{rel_from_assets}");
         let variant = match format {
             "dci" => "Dci",
             "svg" => "Svg",

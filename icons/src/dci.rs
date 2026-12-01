@@ -383,6 +383,15 @@ mod tests {
     use super::*;
 
     /// 系统里任意一个 bloom .dci（dci-icon-theme 打包产物）
+    /// 无 bloom 的机器跳过（同 lookup::skip_without_system_bloom）。
+    fn skip_without_system_bloom() -> bool {
+        let ok = std::path::Path::new("/usr/share/dsg/icons/bloom").is_dir();
+        if !ok {
+            eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
+        }
+        !ok
+    }
+
     fn any_system_dci() -> Vec<std::path::PathBuf> {
         let mut v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
             .map(|rd| {
@@ -398,6 +407,9 @@ mod tests {
 
     #[test]
     fn parse_system_dci_tree() {
+        if skip_without_system_bloom() {
+            return;
+        }
         let files = any_system_dci();
         assert!(!files.is_empty(), "系统未安装 /usr/share/dsg/icons/bloom");
         let path = &files[0];

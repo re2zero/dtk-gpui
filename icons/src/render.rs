@@ -488,7 +488,20 @@ mod tests {
         assert_eq!(frame.buffer().as_raw(), &[0, 171, 245, 255]);
     }
 
-    fn first_system_dci() -> DciFile {
+
+    /// 无 bloom 的机器（CI ubuntu/macos/windows、非 deepin 环境）跳过真实系统
+    /// 图标测试：跨平台一致性由内嵌包测试（bundled_manifest 等）覆盖，
+    /// deepin 开发机不受影响仍全量跑。返回 true = 应跳过。
+    fn skip_without_system_bloom() -> bool {
+        let ok = std::path::Path::new("/usr/share/dsg/icons/bloom").is_dir()
+            || std::path::Path::new("/usr/share/icons/bloom").is_dir();
+        if !ok {
+            eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
+        }
+        !ok
+    }
+
+    fn first_system_dci() -> Option<DciFile> {
         let mut v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -498,13 +511,18 @@ mod tests {
             })
             .unwrap_or_default();
         v.sort();
-        assert!(!v.is_empty(), "系统未安装 bloom 图标");
-        DciFile::from_file(&v[0]).expect("系统 .dci 必须可解析")
+        v.first()
+            .map(|p| DciFile::from_file(p).expect("系统 .dci 必须可解析"))
     }
 
     #[test]
     fn paint_real_webp_layer() {
-        let dci = first_system_dci();
+        if skip_without_system_bloom() {
+            return;
+        }
+        let Some(dci) = first_system_dci() else {
+            return;
+        };
         let set = IconSet::from_dci(&dci);
         let node = &set.nodes[0];
         let entry = node
@@ -529,7 +547,12 @@ mod tests {
 
     #[test]
     fn role_fill_colors_mask() {
-        let dci = first_system_dci();
+        if skip_without_system_bloom() {
+            return;
+        }
+        let Some(dci) = first_system_dci() else {
+            return;
+        };
         let set = IconSet::from_dci(&dci);
         let node = &set.nodes[0];
         let entry = node
@@ -573,6 +596,10 @@ mod tests {
 
     #[test]
     fn rasterize_real_xdg_svg() {
+        if !std::path::Path::new("/usr/share/icons/bloom/actions/16/search.svg").is_file() {
+            eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
+            return;
+        }
         let bytes = std::fs::read("/usr/share/icons/bloom/actions/16/search.svg")
             .expect("bloom XDG search.svg 应存在");
         let black = DtkColor::rgb(0.0, 0.0, 0.0);
@@ -592,7 +619,12 @@ mod tests {
     #[test]
     fn layer_tweaks_apply_to_fill() {
         // 层微调：lightness -100 → 黑色填充
-        let dci = first_system_dci();
+        if skip_without_system_bloom() {
+            return;
+        }
+        let Some(dci) = first_system_dci() else {
+            return;
+        };
         let set = IconSet::from_dci(&dci);
         let entry = set.nodes[0]
             .entries

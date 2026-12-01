@@ -73,11 +73,15 @@ fn parse_cli<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
             "--system" => c.system = true,
             "--compact" => c.compact = true,
             "--scale" => {
-                c.scale = Some(
-                    it.next()
-                        .and_then(|v| v.parse().ok())
-                        .ok_or("--scale 需要数值参数")?,
-                )
+                let v: f64 = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--scale 需要数值参数")?;
+                // 边界：dpr 合法域 (0, 8]；库侧另有 sanitize_dpr 兜底 clamp[0.5,4]。
+                if !v.is_finite() || v <= 0.0 || v > 8.0 {
+                    return Err(format!("--scale 非法值 {v}（需 0 < scale ≤ 8）"));
+                }
+                c.scale = Some(v);
             }
             "--screenshot" => {
                 c.screenshot = Some(it.next().ok_or("--screenshot 需要路径参数")?);
@@ -293,5 +297,10 @@ mod cli_tests {
         assert!(parse_cli(args(&["--nope"])).is_err());
         assert!(parse_cli(args(&["--page"])).is_err());
         assert!(parse_cli(args(&["--scale", "abc"])).is_err());
+        // 边界：scale 必须在 (0, 8]（渲染器环境变量不接受非法 dpr）。
+        assert!(parse_cli(args(&["--scale", "0"])).is_err());
+        assert!(parse_cli(args(&["--scale", "-2"])).is_err());
+        assert!(parse_cli(args(&["--scale", "99"])).is_err());
+        assert_eq!(parse_cli(args(&["--scale", "8"])).unwrap().scale, Some(8.0));
     }
 }

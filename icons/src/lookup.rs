@@ -838,8 +838,24 @@ impl DtkIcon {
 mod tests {
     use super::*;
 
+
+    /// 无 bloom 的机器（CI ubuntu/macos/windows、非 deepin 环境）跳过真实系统
+    /// 图标测试：跨平台一致性由内嵌包测试（bundled_manifest 等）覆盖，
+    /// deepin 开发机不受影响仍全量跑。返回 true = 应跳过。
+    fn skip_without_system_bloom() -> bool {
+        let ok = Path::new("/usr/share/dsg/icons/bloom").is_dir()
+            || Path::new("/usr/share/icons/bloom").is_dir();
+        if !ok {
+            eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
+        }
+        !ok
+    }
+
     #[test]
     fn find_real_bloom_dci() {
+        if skip_without_system_bloom() {
+            return;
+        }
         // 列出系统里真实存在的 .dci 文件名，验证降级链
         let dir = Path::new("/usr/share/dsg/icons/bloom");
         let Ok(rd) = std::fs::read_dir(dir) else {
@@ -868,6 +884,9 @@ mod tests {
 
     #[test]
     fn find_xdg_svg_fallback() {
+        if skip_without_system_bloom() {
+            return;
+        }
         // bloom XDG 主题里真实存在的 SVG（此前 ls 实测：actions/16/search.svg）
         let p = find_xdg_icon("search", "bloom", 16).expect("bloom XDG search.svg 应存在");
         assert_eq!(p.extension().and_then(|e| e.to_str()), Some("svg"));
@@ -879,8 +898,8 @@ mod tests {
     fn find_xdg_icon_walks_inherits_chain() {
         // bloom-dark 自己没有 search.svg，但 Inherits=bloom,bloom-classic
         // → 必须沿继承链在 bloom 命中（深色模式系统图标不消失）
-        if !Path::new("/usr/share/icons/bloom-dark/index.theme").is_file() {
-            panic!("系统未安装 bloom-dark");
+        if skip_without_system_bloom() {
+            return;
         }
         let chain = xdg_theme_inherits("bloom-dark");
         assert_eq!(chain.first().map(String::as_str), Some("bloom-dark"));
@@ -893,6 +912,9 @@ mod tests {
     fn find_xdg_icon_walks_all_size_dirs() {
         // bloom/actions 的 visibility.svg 只在 24 目录；按 16 请求时必须继续
         // 尝试其它尺寸目录（Qt QIcon 同语义），而不是只查第一个 ≥16 的目录
+        if skip_without_system_bloom() {
+            return;
+        }
         let p = find_xdg_icon("visibility", "bloom", 16).expect("应跨尺寸目录命中 visibility.svg");
         assert!(p.to_string_lossy().contains("24"), "{p:?}");
     }
@@ -920,6 +942,9 @@ mod tests {
     #[test]
     fn composite_layers_smoke() {
         // 用系统图标验证多 prior 层合成（至少有 1 层的图标）
+        if skip_without_system_bloom() {
+            return;
+        }
         let dir = Path::new("/usr/share/dsg/icons/bloom");
         let Ok(rd) = std::fs::read_dir(dir) else { panic!() };
         for e in rd.filter_map(|e| e.ok()).take(20) {

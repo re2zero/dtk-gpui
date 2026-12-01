@@ -369,7 +369,17 @@ fn parse_layer(filename: &str, data: Vec<u8>) -> Option<Layer> {
 mod tests {
     use super::*;
 
-    fn first_system_dci() -> DciFile {
+    /// 无 bloom 的机器跳过（同 lookup::skip_without_system_bloom）。
+    fn skip_without_system_bloom() -> bool {
+        let ok = std::path::Path::new("/usr/share/dsg/icons/bloom").is_dir()
+            || std::path::Path::new("/usr/share/icons/bloom").is_dir();
+        if !ok {
+            eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
+        }
+        !ok
+    }
+
+    fn first_system_dci() -> Option<DciFile> {
         let mut v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
@@ -378,14 +388,18 @@ mod tests {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        v.sort();
-        assert!(!v.is_empty(), "系统未安装 bloom 图标");
-        DciFile::from_file(&v[0]).expect("系统 .dci 必须可解析")
+        v.first()
+            .map(|p| DciFile::from_file(p).expect("系统 .dci 必须可解析"))
     }
 
     #[test]
     fn load_real_system_icon_set() {
-        let dci = first_system_dci();
+        if skip_without_system_bloom() {
+            return;
+        }
+        let Some(dci) = first_system_dci() else {
+            return;
+        };
         let set = IconSet::from_dci(&dci);
         assert!(!set.nodes.is_empty());
         let node = &set.nodes[0];
