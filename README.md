@@ -86,6 +86,18 @@ cargo run -p gallery -- --page SizeMode --scale 2 --screenshot /tmp/sizemode@2x.
 （grab 光标），主题子菜单悬停展开、移开约 200ms 自动收回；页面组件按页拆分在
 `gallery/src/pages/`。
 
+四角圆角由 `widgets::window_shape` 在 X11 上给顶层窗口设置 XShape 实现（DTK DXcb
+的 `windowRadius` 同款机制）：gpui-pre 的 `ContentMask` 只有矩形 bounds，
+`rounded()` + `overflow_hidden()` 裁不出圆角，标题栏/窗口按钮的方形底色会盖住
+四角；XShape 由服务端/合成器裁剪整窗后，四角才是真透明圆角。用
+`WindowFrame::top_level()` 作根视图即自动生效。
+
+圆角幅度跟随系统设置，与 DTK 一致：读 XSettings 的 `DTK/WindowRadius`（控制中心
+的圆角滑杆，上限 18，非 DDE 桌面回退 12），后台每 500ms 探测一次，改滑杆后约
+半秒内生效；**性能模式**（关闭窗口特效、没有合成器）自动变方角，打开特效后恢复。
+最大化/全屏时形状显式设为整窗矩形（与 DXcb 的 `addRoundedRect(rect, 0, 0)` 相同，
+不是撤销形状）；最大化/还原过渡结束后会补一帧，确保新尺寸的完整帧上屏。
+
 页面：`Button` `Edit` `Slider` `Menu` `ListView` `Window` `ToolTip` `Spinner` `Dialog`
 `ProgressBar` `Layout` `ScrollBar` `RubberBand` `Widget` `LCDNumber` `ImageViewer`
 （以上为 Qt collections 的 16 页）+ `Icons` `Tree` `TabBar` `Message` `Drawer`

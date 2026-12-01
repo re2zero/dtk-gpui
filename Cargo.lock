@@ -7631,8 +7631,11 @@ dependencies = [
  "gpui-kit",
  "icons",
  "image",
+ "log",
+ "raw-window-handle",
  "serde_json",
  "theme",
+ "x11rb",
 ]
 
 [[package]]

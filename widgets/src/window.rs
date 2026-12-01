@@ -33,6 +33,11 @@
 //!   用 BoxShadow radius 20 / offset (0,4) / normal α .35 / active α .6 近似，
 //!   24px 透明边距是 DXcb 的 shadowRadius+offset 语义，边缘 24px 内逐像素标定）。
 //!   最大化/全屏：圆角与阴影消失。
+//!   窗口**形状**由 [`crate::window_shape`] 在 X11 上设置 XShape（DXcb 的
+//!   `windowRadius` → `xcb_shape_mask` 同机制）：gpui-pre 的 `ContentMask`
+//!   没有圆角字段，`rounded()` + `overflow_hidden()` 只能裁矩形，标题栏等
+//!   子视图的方形底色会盖住四角。`WindowFrame::top_level()` 渲染时按当前
+//!   尺寸/圆角同步形状，最大化/全屏（radius 0）撤销。
 //! - **独立演示标题栏**（collections ExampTitlebar）：顶部圆角 **18**（字面量）、
 //!   1px FrameBorder 画在内容之上、溢出按圆角裁切（关闭钮悬停底色被裁）。
 //! - **全屏自动隐藏**（`setAutoHideOnFullscreen`）：全屏时标题栏高 0；
@@ -212,7 +217,7 @@ pub fn window_button_size_for(mode: SizeMode) -> f64 {
     titlebar_height_for(mode)
 }
 
-/// 窗口圆角：最大化/全屏时为 0（DXcb 取消圆角），否则 18。
+/// 窗口圆角：最大化/全屏时为 0（DXcb 取消圆角），否则 [`WINDOW_RADIUS`]（12）。
 pub fn window_radius_for(_mode: SizeMode, maximized: bool, fullscreen: bool) -> f64 {
     if maximized || fullscreen { 0.0 } else { WINDOW_RADIUS }
 }
@@ -1939,7 +1944,9 @@ impl RenderOnce for TitlebarMenu {
 #[derive(gpui_kit::IntoElement)]
 pub struct WindowFrame {
     id: ElementId,
-    radius: f64,
+    /// `None` = 自动：顶窗取系统设置（XSettings `DTK/WindowRadius`，性能模式
+    /// 下为 0），页内演示窗用 [`WINDOW_RADIUS`]。`.radius()` 可强制覆盖。
+    radius: Option<f64>,
     maximized: bool,
     fullscreen: bool,
     shadow: bool,
@@ -1955,7 +1962,7 @@ impl WindowFrame {
     pub fn new(id: impl Into<ElementId>, child: impl IntoElement) -> Self {
         Self {
             id: id.into(),
-            radius: WINDOW_RADIUS,
+            radius: None,
             maximized: false,
             fullscreen: false,
             shadow: true,
@@ -1967,7 +1974,7 @@ impl WindowFrame {
     }
 
     /// 顶窗模式：不预留客户端阴影边距（顶窗阴影由合成器绘制），
-    /// 圆角与 1px 边框保持 DTK 观感。
+    /// 圆角跟随系统设置，1px 边框保持 DTK 观感。
     pub fn top_level(mut self) -> Self {
         self.margin = Some(0.0);
         self.shadow = false;
@@ -1975,8 +1982,9 @@ impl WindowFrame {
         self
     }
 
+    /// 强制圆角（不跟随系统设置；页内演示窗口用）。
     pub fn radius(mut self, radius: f64) -> Self {
-        self.radius = radius;
+        self.radius = Some(radius);
         self
     }
 
@@ -2011,9 +2019,36 @@ impl RenderOnce for WindowFrame {
         let maximized =
             self.maximized || (self.top_level && window_is_screen_filled(window, cx));
         let fullscreen = self.fullscreen || (self.top_level && window.is_fullscreen());
-        let (radius, margin, shadow) = window_shell_metrics(self.radius, maximized, fullscreen);
+        // 顶窗圆角跟随系统（Control Center 可调；性能模式/无合成器为 0），
+        // 页内演示窗保持 DTK 顶窗默认值。
+        #[cfg(target_os = "linux")]
+        let base_radius = self.radius.unwrap_or_else(|| {
+            if self.top_level {
+                crate::window_shape::current_window_radius()
+            } else {
+                WINDOW_RADIUS
+            }
+        });
+        #[cfg(not(target_os = "linux"))]
+        let base_radius = self.radius.unwrap_or(WINDOW_RADIUS);
+        let (radius, margin, shadow) = window_shell_metrics(base_radius, maximized, fullscreen);
         let margin = self.margin.unwrap_or(margin);
         let shadow = shadow && self.shadow;
+        // 真实顶窗：把 X11 窗口形状裁成圆角（DTK DXcb 的 `windowRadius` 同款
+        // 机制）。gpui-pre 的 ContentMask 没有圆角，仅靠 `rounded` +
+        // `overflow_hidden` 只能裁矩形——标题栏/窗口按钮的方形底色会盖住四角。
+        // 所有基于 widgets 的应用只要用 `WindowFrame::top_level()` 就自动生效；
+        // 最大化/全屏时 radius = 0，形状退化成整窗矩形（与 DXcb 一样不平移
+        // 形状，避免合成器把"无形状"当成空区域）。
+        #[cfg(target_os = "linux")]
+        if self.top_level {
+            crate::window_shape::ensure_watcher(cx);
+            if crate::window_shape::sync_window_radius(window, radius) {
+                // 几何变化（最大化/还原/resize）后补一帧：新尺寸的完整帧
+                // 一定上屏，也按最终 viewport 再同步一次形状。
+                crate::window_shape::schedule_settle_repaint(cx);
+            }
+        }
         let border = window_border_color(&p).to_hsla();
         div()
             .id(self.id)

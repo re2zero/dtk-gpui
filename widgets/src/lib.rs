@@ -25,6 +25,8 @@ pub mod tabbar;
 pub mod tooltip;
 pub mod treeview;
 pub mod window;
+#[cfg(target_os = "linux")]
+pub mod window_shape;
 
 pub use about::{
     about_acknowledgement_text, about_columns, about_label_color, about_link_color,

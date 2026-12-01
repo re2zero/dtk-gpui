@@ -7,7 +7,14 @@ description = "DTK widgets re-implemented on GPUI Kit"
 
 [dependencies]
 gpui-kit.workspace = true
+log = "0.4"
 serde_json.workspace = true
 image.workspace = true
 icons = { path = "../icons" }
 theme = { path = "../theme" }
+
+# 顶窗圆角（X11 XShape，见 src/window_shape.rs）：DTK 在 X11 上靠
+# `xcb_shape_mask` 裁整窗，gpui-pre 没有对应封装，这里直接用 x11rb。
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+x11rb = { version = "0.13", features = ["shape"] }
