@@ -712,6 +712,28 @@ mod tests {
     }
 
     #[test]
+    fn font_metrics_line_height_injection_anchored_to_constant() {
+        // T6 注入语义：主题默认回退行高与 APP_FONT_LINE_HEIGHT 锚定一致
+        // （theme::font::TextMetrics::fallback 24 = DTK 基准 16px Noto 行高），
+        // 控件有 cx 时用 cx.dtk_line_height() 注入同一条公式。
+        assert_eq!(APP_FONT_LINE_HEIGHT, 24.0);
+        assert_eq!(theme::font::TextMetrics::fallback().line_height, APP_FONT_LINE_HEIGHT);
+        assert_eq!(
+            theme::font::FontConfig::system().effective_line_height(&theme::font::TextMetrics::fallback()),
+            APP_FONT_LINE_HEIGHT
+        );
+        // 显式行高优先于度量。
+        let c = theme::font::FontConfig {
+            line_height: Some(30.0),
+            ..Default::default()
+        };
+        assert_eq!(c.effective_line_height(&theme::font::TextMetrics::fallback()), 30.0);
+        // 注入公式传导：按钮 = max(PM 最小高, 行高 + 4)。
+        assert_eq!(push_button_height(SizeMode::Compact, 30.0), 34.0);
+        assert_eq!(push_button_height(SizeMode::Normal, 30.0), 36.0);
+    }
+
+    #[test]
     fn sizemode_widget_private_specs() {
         // dlineedit_p.h / dtitlebar.cpp / dkeysequenceedit.cpp / dfloatingmessage.cpp
         assert_eq!(line_edit_icon_size(SizeMode::Compact), 18.0);

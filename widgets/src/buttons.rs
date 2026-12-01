@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 
 use theme::color::{adjust_color, adjust_lightness, blend_color, DtkColor};
+use theme::font::DtkThemeFontExt;
 use theme::palette::{ColorGroup, Palette, Role};
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
@@ -134,9 +135,11 @@ fn frame_radius(cx: &App) -> Pixels {
 ///
 /// T59 探针：16px 应用字体下 Qt `QPushButton::sizeHint` 高 = 紧凑 28 / 普通 36
 /// ——`PM_ButtonMinimizedSize`（24/36）只是最小高，不能直接当控件高。
+/// T6：行高注入——主题 `FontConfig.line_height` 显式值 > 度量值 > 回退 24
+/// （默认与 `APP_FONT_LINE_HEIGHT` 一致，像素基线不变）。
 fn button_height(cx: &App) -> Pixels {
     let mode = cx.dtk_theme().size_mode();
-    px(crate::sizemode::push_button_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT) as f32)
+    px(crate::sizemode::push_button_height(mode, cx.dtk_line_height()) as f32)
 }
 
 /// Qt Disabled 组的 palette 派生规则（Disabled = blend(color, window×α)，

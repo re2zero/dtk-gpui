@@ -8,6 +8,7 @@ use crate::app::{Gallery, ThemeMode};
 use crate::capture::WIN_TITLE;
 use crate::pages::{self, build_placeholder_page, EXTRA_PAGES, PAGES};
 use crate::prelude::*;
+use theme::font::DtkThemeFontExt;
 use gpui_kit::div;
 
 /// T35 字重标定：gpui（swash）无 hinting+gamma，Regular 笔画比 Qt 细一档；
@@ -197,7 +198,7 @@ impl Render for Gallery {
             .flex_col()
             .bg(p.window().to_hsla())
             .text_color(p.text().to_hsla())
-            .font_family("Noto Sans CJK SC")
+            .font_family(cx.dtk_font().effective_family())
             .font_weight(t35_weight())
             .child(titlebar)
             .child(body);
@@ -213,7 +214,7 @@ impl Render for Gallery {
                     widgets::measure_text_width(
                         window,
                         text,
-                        widgets::TAB_FONT_FAMILY,
+                        &cx.dtk_font().effective_family(),
                         widgets::MENU_FONT_SIZE,
                     )
                 },

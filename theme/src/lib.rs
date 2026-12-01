@@ -11,10 +11,12 @@
 //! - [`theme_json`]：DTK 调色板 → gpui-kit `ThemeConfig` JSON（双层取色第一层）
 
 pub mod color;
+pub mod font;
 pub mod palette;
 pub mod state;
 pub mod theme_json;
 
 pub use color::{adjust_color, adjust_lightness, blend_color, to_color_type, ColorType, DtkColor};
+pub use font::{DtkThemeFontExt, FontConfig, TextMetrics};
 pub use palette::{ColorGroup, DRole, Palette, Role};
 pub use state::{ActiveDtkTheme, DtkTheme, SizeMode};

@@ -58,6 +58,7 @@ use gpui_kit::{
 };
 
 use icons::DtkIcon;
+use theme::font::DtkThemeFontExt;
 use theme::palette::{ColorGroup, Role};
 use theme::{ActiveDtkTheme, SizeMode};
 
@@ -123,7 +124,9 @@ pub const TAB_DRAG_DISTANCE: f64 = 10.0;
 pub const TAB_FLASH_LOOP_MS: u64 = 500;
 /// 闪烁总时长。
 pub const TAB_FLASH_MS: u64 = TAB_FLASH_LOOP_MS * 3;
-/// 默认字体（与 gallery 根字体一致；测量与绘制必须同源）。
+/// 旧硬编码字体族（T7 起 deprecated）：库默认改走 `DtkTheme` 的
+/// `FontConfig`（系统字体）；常量仅为旧 API 兼容保留，下一里程碑删除。
+#[deprecated(note = "改用 DtkTheme FontConfig（cx.dtk_font().effective_family()）；下一里程碑删除")]
 pub const TAB_FONT_FAMILY: &str = "Noto Sans CJK SC";
 
 /// 拖入遮罩/闪烁色（dtabbar.cpp maskColor = flashColor = QColor(0,0,255,125)）。
@@ -488,11 +491,12 @@ impl TabBarState {
         &mut self,
         index: usize,
         x: f64,
+        cx: &App,
         window: &mut Window,
         closable: bool,
         mode: SizeMode,
     ) -> bool {
-        let widths = self.measure_widths(window, closable, mode);
+        let widths = self.measure_widths(cx, window, closable, mode);
         let rects = layout_tab_rects(&widths);
         if let Some(rect) = rects.get(index).copied() {
             let paint = tab_paint_rect_for(mode, rect);
@@ -519,6 +523,7 @@ impl TabBarState {
     fn drag_to(
         &mut self,
         x: f64,
+        cx: &App,
         window: &mut Window,
         closable: bool,
         movable: bool,
@@ -535,7 +540,7 @@ impl TabBarState {
             press.dragging = true;
         }
         if press.dragging {
-            let rects = layout_tab_rects(&self.measure_widths(window, closable, mode));
+            let rects = layout_tab_rects(&self.measure_widths(cx, window, closable, mode));
             press.insert = tab_insert_index(x, &rects);
         }
         self.press = Some(press);
@@ -556,21 +561,25 @@ impl TabBarState {
         Some((press.index, to))
     }
 
-    fn measure_widths(&self, window: &mut Window, closable: bool, mode: SizeMode) -> Vec<f64> {
-        self.measure_layout(window, closable, mode).1
+    fn measure_widths(&self, cx: &App, window: &mut Window, closable: bool, mode: SizeMode) -> Vec<f64> {
+        self.measure_layout(cx, window, closable, mode).1
     }
 
     /// (文本 advance 宽, 标签宽) 列表——选中标签的近关闭钮文字渐变要用文本宽。
     fn measure_layout(
         &self,
+        cx: &App,
         window: &mut Window,
         closable: bool,
         mode: SizeMode,
     ) -> (Vec<f64>, Vec<f64>) {
+        // T7：字体族来自主题 FontConfig（系统字体时度量/渲染同源为
+        // ".SystemUIFont"），不再硬编码 Noto。
+        let family = cx.dtk_font().effective_family();
         let texts: Vec<f64> = self
             .tabs
             .iter()
-            .map(|t| measure_text_width(window, &t.label, TAB_FONT_FAMILY, TAB_FONT_SIZE))
+            .map(|t| measure_text_width(window, &t.label, &family, TAB_FONT_SIZE))
             .collect();
         let widths = self
             .tabs
@@ -673,7 +682,7 @@ impl RenderOnce for TabBar {
         let movable = self.movable;
 
         let snapshot = state.read(cx);
-        let (text_widths, widths) = snapshot.measure_layout(window, closable, mode);
+        let (text_widths, widths) = snapshot.measure_layout(cx, window, closable, mode);
         let rects = layout_tab_rects(&widths);
         let tabs_end = rects.last().map(|r| r.0 + r.1).unwrap_or(0.0);
         let selected = snapshot.current();
@@ -1041,7 +1050,7 @@ impl RenderOnce for TabBar {
             .bg(p.window().to_hsla())
             .overflow_hidden()
             .text_size(px(TAB_FONT_SIZE as f32))
-            .font_family(TAB_FONT_FAMILY)
+            .font_family(cx.dtk_font().effective_family())
             .child(
                 gpui_kit::canvas(
                     move |bounds, _, cx| {
@@ -1067,12 +1076,12 @@ impl RenderOnce for TabBar {
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
                 }
-                let widths = state_down.read(cx).measure_widths(window, closable, mode);
+                let widths = state_down.read(cx).measure_widths(cx, window, closable, mode);
                 let rects = layout_tab_rects(&widths);
                 if let Some(i) = tab_index_at(x, &rects) {
                     let prev = state_down.read(cx).selected;
                     let started = state_down.update(cx, |s, cx| {
-                        let started = s.press_start(i, x, window, closable, mode);
+                        let started = s.press_start(i, x, cx, window, closable, mode);
                         if started {
                             cx.notify();
                         }
@@ -1090,7 +1099,7 @@ impl RenderOnce for TabBar {
             .on_mouse_move(move |event, window, cx| {
                 let x = state_move.read(cx).local_x(f32::from(event.position.x));
                 state_move.update(cx, |s, cx| {
-                    if s.drag_to(x, window, closable, movable, mode) {
+                    if s.drag_to(x, cx, window, closable, movable, mode) {
                         cx.notify();
                     }
                 });
@@ -1148,6 +1157,40 @@ impl RenderOnce for TabBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cjk_fallback_wired_into_gpui_font() {
+        // T8：默认 FontConfig → gpui Font 携带 CJK 回退族（跨平台中文兜底）。
+        let f = theme::font::FontConfig::system().to_gpui_font();
+        assert_eq!(f.family, ".SystemUIFont");
+        let fallbacks = f.fallbacks.expect("默认开启 CJK 回退");
+        let list = fallbacks.fallback_list();
+        assert!(list.iter().any(|s| s == "Noto Sans CJK SC"));
+        assert!(list.iter().any(|s| s == "Microsoft YaHei"));
+        assert!(list.iter().any(|s| s == "PingFang SC"));
+        // 显式关闭 → 无回退列表，交给平台字体栈。
+        let off = theme::font::FontConfig {
+            cjk_fallback: false,
+            ..Default::default()
+        };
+        assert!(off.to_gpui_font().fallbacks.is_none());
+    }
+
+    #[test]
+    fn font_family_comes_from_theme_config() {
+        // T7：库默认走系统字体（".SystemUIFont"），不绑定 Noto；
+        // 旧常量 TAB_FONT_FAMILY/MESSAGE_FONT_FAMILY 仅 deprecated 兼容保留。
+        // gallery 视觉基准用 DtkTheme::set_font 注入显式族名，度量/渲染同源。
+        assert_eq!(
+            theme::font::FontConfig::system().effective_family(),
+            ".SystemUIFont"
+        );
+        let injected = theme::font::FontConfig {
+            family: Some("Noto Sans CJK SC".into()),
+            ..Default::default()
+        };
+        assert_eq!(injected.effective_family(), "Noto Sans CJK SC");
+    }
 
     #[test]
     fn tabbar_width_oracle_anchors() {

@@ -1197,7 +1197,7 @@ impl RenderOnce for KeySequenceEdit {
             }
         }
 
-        let h = crate::inputs::line_edit_height_for(mode);
+        let h = crate::inputs::line_edit_height_for(cx);
         // PE_PanelLineEdit：Button 底、无描边；聚焦 2px Highlight（oracle）。
         let border = if focused { 2.0 } else { 1.0 };
         div()
@@ -1588,7 +1588,7 @@ impl RenderOnce for Ipv4LineEdit {
             )
         };
 
-        let h = crate::inputs::line_edit_height_for(mode);
+        let h = crate::inputs::line_edit_height_for(cx);
         let inset = (radius / 2.0) as f32;
         // DFrame 子控件：Button 底、frameShape=NoFrame（oracle 中与外层同色不可见）。
         let mut inner = div()

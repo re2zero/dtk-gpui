@@ -7,5 +7,6 @@ description = "DTK palette truth, color algorithms, size mode, gpui-kit Theme ma
 
 [dependencies]
 gpui-kit.workspace = true
+log = "0.4"
 serde_json.workspace = true
 

@@ -185,6 +185,8 @@ pub use scrollbar::{
     handle_length, handle_offset, handle_thickness, pos_ratio, reveal_scrollbar, scrollbar_fill,
     scrollbar_inside_border, scrollbar_outside_border, view_ratio,
 };
+// TAB_FONT_FAMILY 已 deprecated（T7 系统字体默认）；兼容期保留 re-export。
+#[allow(deprecated)]
 pub use tabbar::{
     TabBar, TabBarState, TabItem, TAB_ADD_BUTTON_SIZE, TAB_ADD_GAP, TAB_BAR_HEIGHT,
     TAB_CLOSE_CIRCLE, TAB_CLOSE_EXTRA, TAB_CLOSE_RIGHT_MARGIN, TAB_CLOSE_SIZE, TAB_DRAG_DISTANCE,
@@ -215,6 +217,7 @@ pub use tooltip::{
     arrow_shadow_layers_with_alpha, arrow_size, arrow_tip, hide_tooltip, schedule_tooltip,
     show_tooltip, tooltip_size,
 };
+#[allow(deprecated)]
 pub use floating::{
     FLOATING_BORDER_ALPHA_DARK, FLOATING_BORDER_ALPHA_LIGHT, FLOATING_SHADOW_ALPHA,
     FLOATING_WINDOW_RADIUS, FloatingWidget, MESSAGE_ACTION_HEIGHT, MESSAGE_ANIMATED_SPACING,

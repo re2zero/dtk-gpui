@@ -327,7 +327,7 @@ impl RenderOnce for AlertControl {
         let alert = self.state.read(cx);
         let height = self
             .target_height
-            .unwrap_or_else(|| line_edit_height_for(mode));
+            .unwrap_or_else(|| line_edit_height_for(cx));
         let gap = alert_message_gap_for(mode);
         let max_width = self.target_width.map(alert_message_max_width);
 
@@ -388,7 +388,7 @@ pub fn alert_line_edit(
         input = input.bg(alert_background(cx.dtk_palette()).to_hsla());
     }
     AlertControl::new(id, alert)
-        .target_height(line_edit_height_for(mode))
+        .target_height(line_edit_height_for(cx))
         .target_width(width)
         .target(input)
 }
@@ -409,7 +409,7 @@ pub fn alert_spin_box(
         input = input.bg(alert_background(cx.dtk_palette()).to_hsla());
     }
     AlertControl::new(id, alert)
-        .target_height(line_edit_height_for(mode))
+        .target_height(line_edit_height_for(cx))
         .target_width(width)
         .target(input)
 }

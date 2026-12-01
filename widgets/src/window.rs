@@ -75,13 +75,14 @@ use gpui_kit::{
 };
 use image::ImageDecoder as _;
 use theme::color::DtkColor;
+use theme::font::DtkThemeFontExt;
 use theme::palette::Palette;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
 use crate::buttons::child_id;
 use crate::flags::{read_flag, remove_flag, set_flag};
-use crate::tabbar::{measure_text_width, TAB_FONT_FAMILY};
+use crate::tabbar::measure_text_width;
 
 // ---------------------------------------------------------------------------
 // 规格常量（dstyle.cpp / dtitlebar.cpp / dshadowline.cpp + oracle）
@@ -1693,11 +1694,13 @@ impl RenderOnce for TitlebarMenu {
 
         // chameleon `CT_MenuItem::sizeHint` 的宽度公式：面板宽按项表逐项
         // `文本 + extra`（普通 60 / 紧凑 52，子菜单 +12）取最大，再 `max(162)`。
-        // 测量与绘制同字体（TAB_FONT_FAMILY = gallery 根字体，见 tabbar 模块）。
+        // 测量与绘制同字体（T7：字体族来自主题 FontConfig，系统字体时为
+        // ".SystemUIFont"；gallery 注入 Noto 后与旧基线一致）。
+        let font_family = cx.dtk_font().effective_family();
         let width = menu_width_for_items_for(
             size_mode,
             self.items.iter().map(|i| (i.label.as_ref(), i.submenu)),
-            |t| measure_text_width(window, t, TAB_FONT_FAMILY, MENU_FONT_SIZE),
+            |t| measure_text_width(window, t, &font_family, MENU_FONT_SIZE),
         );
 
         let mut column = div().flex().flex_col().py(px(MENU_PADDING_Y as f32));
@@ -1864,7 +1867,7 @@ impl RenderOnce for TitlebarMenu {
                 let sub_width = menu_width_for_items_for(
                     size_mode,
                     children.iter().map(|item| (item.label.as_ref(), item.submenu)),
-                    |t| measure_text_width(window, t, TAB_FONT_FAMILY, MENU_FONT_SIZE),
+                    |t| measure_text_width(window, t, &font_family, MENU_FONT_SIZE),
                 );
                 let sub_x = if submenu_left {
                     -(sub_width + MENU_ITEM_MARGIN_X)
@@ -1922,7 +1925,7 @@ impl RenderOnce for TitlebarMenu {
         div()
             .id(id.clone())
             .w(px(width as f32))
-            .font_family(TAB_FONT_FAMILY)
+            .font_family(font_family)
             .rounded(px(MENU_RADIUS as f32))
             .bg(panel.to_hsla())
             .shadow(vec![menu_box_shadow()])

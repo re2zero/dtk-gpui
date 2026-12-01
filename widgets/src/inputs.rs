@@ -31,6 +31,7 @@ use gpui_kit::{
 use icons::DtkIcon;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
+use theme::font::DtkThemeFontExt;
 
 use crate::buttons::{child_id, resolve_button_colors, BrushState, ButtonKind};
 
@@ -47,8 +48,10 @@ pub const ICON_FOLDER_OPEN: &str = "folder-open";
 ///
 /// T59 探针：16px 应用字体下 QLineEdit/DLineEdit sizeHint 高 = 紧凑 **30** /
 /// 普通 36；PM 值 24/36 只是最小高。
-pub fn line_edit_height_for(mode: SizeMode) -> f64 {
-    crate::sizemode::line_edit_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT)
+/// T6：行高注入——主题行高（显式 > 度量 > 回退 24，默认与
+/// `APP_FONT_LINE_HEIGHT` 一致，像素基线不变）。
+pub fn line_edit_height_for(cx: &App) -> f64 {
+    crate::sizemode::line_edit_height(cx.dtk_theme().size_mode(), cx.dtk_line_height())
 }
 
 /// 输入框右侧特征钮宽（dlineedit_p.h defaultButtonWidth = element(28, 40)）。
@@ -208,7 +211,7 @@ impl RenderOnce for SuggestSideButton {
         let hover = resolve_button_colors(ButtonKind::Suggest, BrushState::Hover, &p, dark);
         let press = resolve_button_colors(ButtonKind::Suggest, BrushState::Press, &p, dark);
         let w = side_button_width_for(cx.dtk_theme().size_mode());
-        let h = line_edit_height_for(cx.dtk_theme().size_mode());
+        let h = line_edit_height_for(cx);
         // dlineedit_p.h iconSize()：紧凑 18 / 普通 24
         let icon_side = crate::sizemode::line_edit_icon_size(cx.dtk_theme().size_mode());
         let fg = p.highlighted_text().to_hsla();
@@ -274,7 +277,7 @@ fn input_fill(cx: &App) -> gpui_kit::Hsla {
 
 /// `DLineEdit`：DTK 单行输入（高 24/36，圆角/配色走 DTK 主题映射）。
 pub fn line_edit(state: &Entity<InputState>, cx: &App) -> Input {
-    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    let h = line_edit_height_for(cx);
     // 注意：Input 自带同名 inherent `h()`（多行专用），必须走 Styled::h 才能
     // 覆盖 gpui-kit 默认 input_h(Size::Medium)=32，否则紧凑 24 不生效。
     gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx))
@@ -306,7 +309,7 @@ pub fn password_edit(
     echo: &Rc<Cell<EchoMode>>,
     cx: &App,
 ) -> gpui_kit::AnyElement {
-    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    let h = line_edit_height_for(cx);
     let eye = PasswordEyeButton {
         id: ElementId::named_usize("dtk-password-eye", 0),
         state: state.clone(),
@@ -324,7 +327,7 @@ pub fn password_edit(
 
 /// `DSearchEdit`：搜索输入——search 前缀图标 + 可清除。
 pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
-    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    let h = line_edit_height_for(cx);
     gpui_kit::Styled::h(Input::new(state), px(h as f32))
         .bg(input_fill(cx))
         .cleanable(true)
@@ -346,7 +349,7 @@ pub fn file_chooser_edit(
     cx: &App,
     on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui_kit::AnyElement {
-    let h = line_edit_height_for(cx.dtk_theme().size_mode());
+    let h = line_edit_height_for(cx);
     let btn = SuggestSideButton::new(child_id(&id.into(), "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
         .on_click(on_choose);
     div()
@@ -363,8 +366,9 @@ pub fn file_chooser_edit(
 ///
 /// T38 探针（普通）：Qt DSpinBox sizeHint 141×40（并非行输入的 36）。
 /// T59 探针（紧凑）：129×34 —— 行输入 30 + 4，旧值 28 偏小。
-pub fn spin_box_height_for(mode: SizeMode) -> f64 {
-    crate::sizemode::spin_box_height(mode, crate::sizemode::APP_FONT_LINE_HEIGHT)
+/// T6：行高注入，同 [`line_edit_height_for`]。
+pub fn spin_box_height_for(cx: &App) -> f64 {
+    crate::sizemode::spin_box_height(cx.dtk_theme().size_mode(), cx.dtk_line_height())
 }
 
 /// `DSpinBox`：数字输入 + 上下步进（dspinbox.cpp：内部即 DLineEdit + 步进钮）。
@@ -374,7 +378,7 @@ pub fn spin_box_height_for(mode: SizeMode) -> f64 {
 /// 无法重排（读写内核数值也无公开 API），此处仅对齐高度/底色/聚焦描边，
 /// 按钮排布留待上游支持或 fork（见 known-issues）。
 pub fn spin_box(state: &Entity<InputState>, cx: &App) -> NumberInput {
-    let h = spin_box_height_for(cx.dtk_theme().size_mode());
+    let h = spin_box_height_for(cx);
     NumberInput::new(state).stepper(true).h(px(h as f32)).bg(input_fill(cx))
 }
 
@@ -395,8 +399,11 @@ mod tests {
     #[test]
     fn line_edit_height_matches_pixel_metric() {
         // T59 探针：高 = max(PM_ButtonMinimizedSize 24/36, 行高 24 + 6) → 30 / 36
-        assert_eq!(line_edit_height_for(SizeMode::Compact), 30.0);
-        assert_eq!(line_edit_height_for(SizeMode::Normal), 36.0);
+        // T6：函数改为注入主题行高；无 cx 的像素锚定走 sizemode 纯函数，
+        // 主题默认回退行高与 APP_FONT_LINE_HEIGHT 相同（24）。
+        let line = crate::sizemode::APP_FONT_LINE_HEIGHT;
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Compact, line), 30.0);
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Normal, line), 36.0);
         // 行高更大时最小高不再生效（35 + 6 = 41）
         assert_eq!(crate::sizemode::line_edit_height(SizeMode::Compact, 35.0), 41.0);
         assert_eq!(crate::sizemode::line_edit_height(SizeMode::Normal, 35.0), 41.0);

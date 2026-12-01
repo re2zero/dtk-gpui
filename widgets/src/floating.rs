@@ -51,6 +51,7 @@ use gpui_kit::{
 
 use icons::DtkIcon;
 use theme::ActiveDtkTheme;
+use theme::font::DtkThemeFontExt;
 use theme::color::DtkColor;
 use theme::palette::Palette;
 use theme::state::SizeMode;
@@ -180,6 +181,7 @@ pub const MESSAGE_FONT_SIZE: f64 = 16.0;
 /// 行高 = QFontMetrics::height（16px Source Han Sans SC = 24）。
 pub const MESSAGE_LINE_HEIGHT: f64 = 24.0;
 /// QLabel 默认字体族（gallery 的全局字体，与 Qt 本机一致）。
+#[deprecated(note = "改用 DtkTheme FontConfig（cx.dtk_font().effective_family()）；下一里程碑删除")]
 pub const MESSAGE_FONT_FAMILY: &str = "Noto Sans CJK SC";
 /// TransientType 缺省时长（QTimer interval 4000ms）。
 pub const MESSAGE_TIMER_MS: i64 = 4000;
@@ -819,20 +821,23 @@ impl MessageCard {
         animated: bool,
         state: Entity<MessageManagerState>,
         mode: SizeMode,
+        cx: &App,
         window: &mut Window,
     ) -> Self {
+        // T7：字体族来自主题 FontConfig（不再硬编码 MESSAGE_FONT_FAMILY）。
+        let font_family = cx.dtk_font().effective_family();
         let icon_gap = message_icon_gap_for(animated);
         let text_width = measure_text_width(
             window,
             &spec.message,
-            MESSAGE_FONT_FAMILY,
+            &font_family,
             MESSAGE_FONT_SIZE,
         );
         let action_size_hint = spec.action.as_ref().map(|label| {
             message_action_width_for(measure_text_width(
                 window,
                 label,
-                MESSAGE_FONT_FAMILY,
+                &font_family,
                 MESSAGE_FONT_SIZE,
             ))
         });
@@ -994,6 +999,7 @@ impl RenderOnce for MessageManager {
                 animated,
                 state_entity.clone(),
                 cx.dtk_theme().size_mode(),
+                cx,
                 window,
             );
             let (width, height) = (card.width, card.height);

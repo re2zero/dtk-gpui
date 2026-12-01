@@ -957,7 +957,7 @@ impl RenderOnce for InputDialog {
         // 聚焦时显示，且是无底 X 图标，视觉不符 —— 这里在 InputDialog 内叠加。
         let state = self.state.clone();
         let has_text = !state.read(cx).value().is_empty();
-        let edit_h = line_edit_height_for(cx.dtk_theme().size_mode());
+        let edit_h = line_edit_height_for(cx);
         let clear = div()
             .id(child_id(&id, "clear"))
             .absolute()
@@ -1266,8 +1266,9 @@ mod tests {
         assert_eq!(line_offset_in_slot(1.0, 1.0), 0.0);
         // 输入框高（T59 探针）：普通 36 / 紧凑 30；对话框按钮高
         // max(PM_ButtonMinimizedSize, 行高+4) = 36 / 28
-        assert_eq!(line_edit_height_for(SizeMode::Normal), 36.0);
-        assert_eq!(line_edit_height_for(SizeMode::Compact), 30.0);
+        let line = crate::sizemode::APP_FONT_LINE_HEIGHT;
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Normal, line), 36.0);
+        assert_eq!(crate::sizemode::line_edit_height(SizeMode::Compact, line), 30.0);
         assert_eq!(
             crate::sizemode::push_button_height(SizeMode::Normal, crate::sizemode::APP_FONT_LINE_HEIGHT),
             36.0

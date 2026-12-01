@@ -29,7 +29,7 @@ use gpui_kit::{
     WindowDecorations, WindowOptions,
 };
 use icons::DtkIconState;
-use theme::DtkTheme;
+use theme::{DtkTheme, FontConfig};
 
 fn main() {
     let mut dark = false;
@@ -93,6 +93,18 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             DtkTheme::init_with_size_mode(cx, color_type, size_mode);
+            // T7：视觉基准字体改为应用级注入（库默认系统字体，不再硬编码）。
+            // Noto Sans CJK SC 是 Linux 逐像素基准的显式字体环境
+            // （DTK_FIDELITY_FONT 语义；跨平台由 FontConfig.family 覆盖）。
+            DtkTheme::set_font(
+                cx,
+                FontConfig {
+                    family: Some(std::env::var("DTK_FIDELITY_FONT")
+                        .unwrap_or_else(|_| "Noto Sans CJK SC".into())
+                        .into()),
+                    ..FontConfig::system()
+                },
+            );
             DtkIconState::init(cx);
 
             let options = WindowOptions {

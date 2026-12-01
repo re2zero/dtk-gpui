@@ -7,6 +7,7 @@
 use gpui_kit::{App, Global};
 
 use crate::color::ColorType;
+use crate::font::{FontConfig, TextMetrics};
 use crate::palette::{standard_palette, Palette};
 use crate::theme_json;
 
@@ -58,6 +59,10 @@ pub struct DtkTheme {
     color_type: ColorType,
     size_mode: SizeMode,
     palette: Palette,
+    /// 应用级字体配置（T5）：默认系统字体，不绑定具体族名。
+    font: FontConfig,
+    /// 文本度量（T5）：remeasure 实测，无 TextSystem 时回退 24。
+    metrics: TextMetrics,
 }
 
 impl Global for DtkTheme {}
@@ -78,6 +83,8 @@ impl DtkTheme {
             color_type: t,
             size_mode,
             palette: standard_palette(t),
+            font: FontConfig::system(),
+            metrics: TextMetrics::fallback(),
         });
         theme_json::apply(cx, t, size_mode);
     }
@@ -115,6 +122,50 @@ impl DtkTheme {
             g.color_type
         };
         theme_json::apply(cx, color_type, mode);
+    }
+
+    // ---- 字体与文本度量（T5） -------------------------------------------
+
+    /// 当前字体配置（只读克隆）。
+    pub fn font_config(cx: &App) -> FontConfig {
+        cx.global::<Self>().font.clone()
+    }
+
+    /// 当前文本度量。
+    pub fn text_metrics(cx: &App) -> TextMetrics {
+        cx.global::<Self>().metrics
+    }
+
+    /// 生效行高：显式 `line_height` > 度量值 > 回退 24。
+    pub fn effective_line_height(cx: &App) -> f64 {
+        let g = cx.global::<Self>();
+        g.font.effective_line_height(&g.metrics)
+    }
+
+    /// 应用级字体设置（`DtkTheme::setFont` 语义）：只改配置，不重建调色板。
+    /// 度量随 [`Self::remeasure`] 刷新；行高显式值立即生效。
+    pub fn set_font(cx: &mut App, font: FontConfig) {
+        cx.global_mut::<Self>().font = font;
+    }
+
+    /// 用 TextSystem 实测当前字体的 ascent/descent 并更新度量
+    /// （行高 = ascent + descent 四舍五入；Noto 基准 16px → 24）。
+    ///
+    /// 失败时保留上次度量并告警（不 panic——DTK C++ 侧同样不因字体缺失退出）。
+    pub fn remeasure(cx: &mut App) {
+        let (font, size) = {
+            let g = cx.global::<Self>();
+            (g.font.to_gpui_font(), g.font.size)
+        };
+        let ts = cx.text_system();
+        let font_id = ts.resolve_font(&font);
+        let ascent = f64::from(ts.ascent(font_id, gpui_kit::px(size as f32)));
+        let descent = f64::from(ts.descent(font_id, gpui_kit::px(size as f32)));
+        if !ascent.is_finite() || !descent.is_finite() || ascent <= 0.0 {
+            log::warn!("DtkTheme::remeasure: 字体度量异常（ascent={ascent}），保留上次值");
+            return;
+        }
+        cx.global_mut::<Self>().metrics = TextMetrics::measured(ascent, descent);
     }
 }
 
