@@ -60,7 +60,11 @@ pub fn config_json(color_type: ColorType, size_mode: SizeMode) -> String {
         "mode": if dark { "dark" } else { "light" },
         "radius": radius,     // PM_FrameRadius（尺寸模式相关：6/8）
         "radius.lg": radius,
-        "window.radius": 18,  // PM_TopLevelWindowRadius
+        // 顶窗圆角：DXcb 运行时实测 12（PM_TopLevelWindowRadius 的 18 只是
+        // style metric，不用于真实窗口）。gpui-kit 的 WindowBorder 装饰层也
+        // 按这个值画外层圆角/边框，若取 18 会与 widgets::WindowFrame 的 12
+        // 在四角叠成两道弧线（"叠加了多层"的观感）。
+        "window.radius": 12,
         "colors": {
             // 基面
             "background": hex(p.window()),
@@ -145,7 +149,7 @@ mod tests {
         assert_eq!(v["colors"]["primary"], "#1F6EE7"); // T37 accent 覆盖
         assert_eq!(v["colors"]["foreground"], "#000000B2");
         assert_eq!(v["colors"]["danger"], "#FF5736");
-        assert_eq!(v["window.radius"], 18);
+        assert_eq!(v["window.radius"], 12); // DXcb 实测顶窗圆角
         // PM_FrameRadius 普通 8
         assert_eq!(v["radius"], 8);
         // hover 是按 generatedBrush 计算的具体值，不等于基色
@@ -159,7 +163,7 @@ mod tests {
         assert_eq!(v["radius"], 6);
         assert_eq!(v["radius.lg"], 6);
         // 顶窗圆角与尺寸模式无关
-        assert_eq!(v["window.radius"], 18);
+        assert_eq!(v["window.radius"], 12); // DXcb 实测顶窗圆角
         let _ = load_config(ColorType::Dark, SizeMode::Compact);
     }
 

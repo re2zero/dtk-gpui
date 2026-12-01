@@ -48,21 +48,25 @@
 //!   go-next 主题图标，墨迹 4×9 在盒内 x 3..6/y 0..8）；面板宽 =
 //!   `max(162, 文本 + 60)`（子菜单项 +12，测量与绘制同字体）。
 //!
-//! 已知简化：标题栏拖拽移动窗口不做（gpui 元素内模拟无意义）；窗口阴影用
+//! 已知简化：标题栏拖拽走 `Window::start_window_move()`（`_NET_WM_MOVERESIZE`
+//! 交给窗管），与 DXcb 的拖动行为一致；gpui 的 CursorStyle 没有四向移动箭头，
+//! 悬停用 grab 手型提示可拖动。窗口阴影用
 //! BoxShadow 近似合成器阴影（尾部长于 24px 边距的部分被裁掉）；侧边栏模糊底
 //! （BehindWindowBlend）按无模糊合成器的回退色 #D2D2D2/#202020 平替（真实观感依赖
-//! 壁纸与模糊支持）；菜单不做子菜单展开。
+//! 壁纸与模糊支持）；菜单支持一级子菜单展开（悬停父项，子菜单出现在右侧，
+//! 勾选项左侧画 ✓），更深层级不做。
 
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, img, linear_color_stop, linear_gradient, point, px, AnyElement, App, BoxShadow,
-    ElementId, IntoElement, MouseButton, ObjectFit, PathBuilder, RenderImage, RenderOnce,
-    SharedString, Window,
+    CursorStyle, ElementId, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, PathBuilder,
+    RenderImage, RenderOnce, SharedString, Window,
 };
 use image::ImageDecoder as _;
 use theme::color::DtkColor;
@@ -71,7 +75,7 @@ use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
 use crate::buttons::child_id;
-use crate::flags::{read_flag, set_flag};
+use crate::flags::{read_flag, remove_flag, set_flag};
 use crate::tabbar::{measure_text_width, TAB_FONT_FAMILY};
 
 // ---------------------------------------------------------------------------
@@ -224,6 +228,33 @@ pub fn window_shell_metrics(radius: f64, maximized: bool, fullscreen: bool) -> (
     } else {
         (radius, WINDOW_SHADOW_MARGIN, true)
     }
+}
+
+/// 窗口当前是否铺满显示区（最大化 / 全屏 / 窗管平铺）。
+///
+/// 顶窗在这些状态下画方角、无阴影。判定以**实际几何**为准：横向必须贴满
+/// 显示区（浮动窗口不会占满整宽），纵向允许差一个任务栏/面板的高度（X11
+/// 的 `visible_bounds` 就是整屏，最大化窗口比它矮一条面板）。这样窗管
+/// 切换最大化/还原后即使 gpui 的 `is_maximized()` 状态位残留，浮动窗口也
+/// 始终保留 12px 圆角；`WindowFrame::top_level` 与 `Titlebar::maximized`
+/// 都走这里，所有基于 widgets 的应用自动生效。
+pub fn window_is_screen_filled(window: &Window, cx: &App) -> bool {
+    let Some(display) = window.display(cx) else {
+        return window.is_maximized() || window.is_fullscreen();
+    };
+    let visible = display.visible_bounds();
+    let bounds = window.bounds();
+    fills_display(
+        f64::from(bounds.size.width),
+        f64::from(bounds.size.height),
+        f64::from(visible.size.width),
+        f64::from(visible.size.height),
+    )
+}
+
+/// 纯几何判定：横向贴满显示区且纵向 ≥85%（容纳任务栏/面板的高度差）。
+fn fills_display(width: f64, height: f64, visible_width: f64, visible_height: f64) -> bool {
+    width >= visible_width - 2.0 && height >= visible_height * 0.85
 }
 
 /// `updateCenterArea`：中央区两侧内缩 = max(0, 对侧宽 − 本侧宽)，
@@ -648,10 +679,13 @@ fn resize_area(img: &image::RgbaImage, tw: u32, th: u32) -> image::RgbaImage {
 
 /// 着色 + 面积平均缩放到 `size`（Qt `DDciIcon::paint` 的 pixmapScale 语义），
 /// 按 (字形, 颜色, 尺寸) 缓存。绘制时 1:1 贴图，避免 GPU 采样。
-pub fn glyph_image_at(glyph: WindowGlyph, color: DtkColor, size: f64) -> Option<Arc<RenderImage>> {
+pub fn glyph_image_at(glyph: WindowGlyph, color: DtkColor, size: f64, dpr: f64) -> Option<Arc<RenderImage>> {
     type Key = (WindowGlyph, u32, u32, u32, u32, u32);
     static CACHE: OnceLock<Mutex<HashMap<Key, Arc<RenderImage>>>> = OnceLock::new();
-    let px = size.round().max(1.0) as u32;
+    // Rasterize at physical resolution (logical size × device pixel ratio) so
+    // HiDPI screens draw the glyph 1:1 instead of upscaling a low-res bitmap
+    // (which made the close/menu/min/max icons look blurry).
+    let px = (size * dpr.max(1.0)).round().max(1.0) as u32;
     let key = (
         glyph,
         (color.r * 255.0).round() as u32,
@@ -675,9 +709,9 @@ pub fn glyph_image_at(glyph: WindowGlyph, color: DtkColor, size: f64) -> Option<
     Some(render)
 }
 
-/// 字形元素：画在 `size`×`size` 的盒子里（CPU 预缩放到盒尺寸后 1:1 绘制）。
-fn glyph_element(glyph: WindowGlyph, color: DtkColor, size: f64) -> AnyElement {
-    match glyph_image_at(glyph, color, size) {
+/// 字形元素：画在 `size`×`size` 的逻辑盒子里（CPU 按物理像素预缩放后 1:1 绘制）。
+fn glyph_element(glyph: WindowGlyph, color: DtkColor, size: f64, dpr: f64) -> AnyElement {
+    match glyph_image_at(glyph, color, size, dpr) {
         Some(image) => img(image)
             .w(px(size as f32))
             .h(px(size as f32))
@@ -772,10 +806,11 @@ fn window_button_element(
     size: f64,
     maximized: bool,
     callback: Option<Callback>,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let p = cx.dtk_palette().clone();
+    let dpr = f64::from(window.scale_factor());
     let bid = child_id(id, button.name());
     let hovered = read_flag(&bid, "hover", cx);
     // press 只在悬停时生效：标题栏因关闭窗口而消失时 mouse_up 收不到，
@@ -808,6 +843,9 @@ fn window_button_element(
             move |_, window: &mut Window, cx: &mut App| {
                 // 注意：这里不能 stop_propagation —— gpui-pre 的内部 click
                 // 记账监听在本监听之后注册，被截断则 on_click 永不触发。
+                // 只声明"按下已被本控件消费"，标题栏拖拽据此跳过（同
+                // gpui-component TitleBar 的 default_prevented 约定）。
+                window.prevent_default();
                 set_flag(&id, "press", true, window, cx);
             }
         })
@@ -827,7 +865,7 @@ fn window_button_element(
                 cx.stop_propagation();
             })
         })
-        .child(glyph_element(glyph, glyph_color, size));
+        .child(glyph_element(glyph, glyph_color, size, dpr));
 
     el.into_any_element()
 }
@@ -841,6 +879,8 @@ fn window_button_element(
 /// 用于标题栏随窗口关闭而销毁的场景：mouse_up 收不到，按下态会留在键控表里，
 /// 重建窗口后按钮显示为按下。调用方负责 `cx.notify()`。
 pub fn reset_titlebar_button_flags(id: &ElementId, cx: &mut App) {
+    // 标题栏自身的拖动就绪标记（见 Titlebar::render 的 drag-ready）。
+    crate::flags::remove_flag(id, "drag-ready", cx);
     let mut ids = vec![child_id(id, "sidebar-toggle")];
     for button in [
         WindowButton::Menu,
@@ -1116,6 +1156,9 @@ impl RenderOnce for Titlebar {
                     .on_mouse_down(MouseButton::Left, {
                         let id = sid.clone();
                         move |_, window: &mut Window, cx: &mut App| {
+                            // 见 window_button_element：消费按下，避免被当成
+                            // 标题栏空白区而起拖动窗口。
+                            window.prevent_default();
                             set_flag(&id, "press", true, window, cx);
                         }
                     })
@@ -1138,6 +1181,7 @@ impl RenderOnce for Titlebar {
                         WindowGlyph::Sidebar,
                         glyph_color,
                         TITLEBAR_SIDEBAR_BUTTON,
+                        f64::from(window.scale_factor()),
                     )),
             );
         }
@@ -1234,11 +1278,49 @@ impl RenderOnce for Titlebar {
         let double_cb = self.on_double_click.clone();
         let framed = self.framed;
         let frame_border = p.frame_border().to_hsla();
+        let drag_id = id.clone();
         let bar = div()
             .id(id.clone())
             .relative()
             .w_full()
             .h(px(height as f32))
+            // 标题栏可拖动：抓取光标提示（gpui 的 CursorStyle 没有 Qt
+            // SizeAllCursor 四向箭头，最近似的是 grab 手型）。
+            .cursor(CursorStyle::OpenHand)
+            // 拖动窗口（DTitlebar 的空白区行为）：按下记 drag-ready，第一次
+            // 左键 move 时把移动交给窗管（`_NET_WM_MOVERESIZE`，拖动过程中
+            // 光标跟手、松手收起都由窗管完成）。子控件在自己的 mouse_down
+            // 里 prevent_default 消费按下（窗口三键 / 侧栏钮），双击标题栏
+            // （click_count≥2，最大化/还原）也不进入拖动。
+            .on_mouse_down(MouseButton::Left, {
+                let id = drag_id.clone();
+                move |event, window: &mut Window, cx: &mut App| {
+                    if event.click_count == 1 && !window.default_prevented() {
+                        set_flag(&id, "drag-ready", true, window, cx);
+                    }
+                }
+            })
+            .on_mouse_move({
+                let id = drag_id.clone();
+                move |event: &MouseMoveEvent, window: &mut Window, cx: &mut App| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        remove_flag(&id, "drag-ready", cx);
+                        return;
+                    }
+                    if read_flag(&id, "drag-ready", cx) {
+                        remove_flag(&id, "drag-ready", cx);
+                        window.start_window_move();
+                    }
+                }
+            })
+            .on_mouse_up(MouseButton::Left, {
+                let id = drag_id.clone();
+                move |_, _, cx: &mut App| remove_flag(&id, "drag-ready", cx)
+            })
+            .on_mouse_down_out({
+                let id = drag_id.clone();
+                move |_, _, cx: &mut App| remove_flag(&id, "drag-ready", cx)
+            })
             .when(!self.transparent, |d| d.bg(p.base().to_hsla()))
             .when(framed, |d| {
                 // collections ExampTitlebar：顶部圆角 18 + 1px FrameBorder 画在
@@ -1325,13 +1407,16 @@ impl RenderOnce for Titlebar {
 // 标题栏菜单
 // ---------------------------------------------------------------------------
 
-/// 菜单项（`QAction` 的可视子集）。
+/// 菜单项（`QAction` 的可视子集：文本 / 分隔线 / 子菜单 / 勾选）。
 #[derive(Clone)]
 pub struct TitlebarMenuItem {
     label: SharedString,
     separator_before: bool,
     submenu: bool,
     disabled: bool,
+    checked: bool,
+    action: Option<usize>,
+    children: Vec<TitlebarMenuItem>,
 }
 
 impl TitlebarMenuItem {
@@ -1341,6 +1426,9 @@ impl TitlebarMenuItem {
             separator_before: false,
             submenu: false,
             disabled: false,
+            checked: false,
+            action: None,
+            children: Vec::new(),
         }
     }
 
@@ -1350,8 +1438,21 @@ impl TitlebarMenuItem {
         self
     }
 
-    /// 带子菜单箭头（`addMenu`）。
+    /// 带子菜单箭头（`addMenu`）。`child` / `children` 会自动置位。
     pub fn submenu(mut self) -> Self {
+        self.submenu = true;
+        self
+    }
+
+    /// 二级菜单项（`addMenu` + `addAction`）：有子项即画箭头并支持悬停展开。
+    pub fn child(mut self, item: TitlebarMenuItem) -> Self {
+        self.children.push(item);
+        self.submenu = true;
+        self
+    }
+
+    pub fn children(mut self, items: impl IntoIterator<Item = TitlebarMenuItem>) -> Self {
+        self.children.extend(items);
         self.submenu = true;
         self
     }
@@ -1361,18 +1462,60 @@ impl TitlebarMenuItem {
         self
     }
 
+    /// 勾选态（`QAction::setCheckable/setChecked`）：左侧指示槽画 ✓。
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    /// 回调 id（`TitlebarMenu::on_item` 收到的是它，而不是菜单位置下标）。
+    /// 子菜单项的默认值是其**子菜单内**下标，与顶级下标会冲突，务必显式设置。
+    pub fn action(mut self, action: usize) -> Self {
+        self.action = Some(action);
+        self
+    }
+
     pub fn label(&self) -> &SharedString {
         &self.label
     }
+
+    pub fn is_submenu(&self) -> bool {
+        self.submenu
+    }
+
+    pub fn is_checked(&self) -> bool {
+        self.checked
+    }
+
+    pub fn action_id(&self) -> Option<usize> {
+        self.action
+    }
+
+    pub fn children_items(&self) -> &[TitlebarMenuItem] {
+        &self.children
+    }
 }
 
-/// 标题栏下拉菜单（QMenu 的 DTK 观感子集：文本项 + 分隔线 + 子菜单箭头）。
+/// 标题栏下拉菜单（QMenu 的 DTK 观感子集：文本项 + 分隔线 + 一级子菜单 + 勾选）。
+///
+/// 子菜单展开由调用方页面状态驱动：`on_hover_item` 收到当前悬停的顶级项，
+/// 页面把它写进 `open_submenu` 再传回；调用方也可在 `on_item` 里收起。
+/// 设置 `on_close_submenu` 后，指针离开父项与子菜单面板超过
+/// [`MENU_SUBMENU_CLOSE_DELAY_MS`] 会自动回调（QMenu 的悬停收回行为）。
 #[derive(gpui_kit::IntoElement)]
 pub struct TitlebarMenu {
     id: ElementId,
     items: Vec<TitlebarMenuItem>,
     on_item: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    on_hover_item: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    open_submenu: Option<usize>,
+    submenu_left: bool,
+    on_close_submenu: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_hover_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
+
+/// 子菜单自动收起的延迟：给指针从父项移入子菜单留出穿越时间。
+pub const MENU_SUBMENU_CLOSE_DELAY_MS: u64 = 200;
 
 impl TitlebarMenu {
     pub fn new(id: impl Into<ElementId>) -> Self {
@@ -1380,6 +1523,11 @@ impl TitlebarMenu {
             id: id.into(),
             items: Vec::new(),
             on_item: None,
+            on_hover_item: None,
+            open_submenu: None,
+            submenu_left: false,
+            on_close_submenu: None,
+            on_hover_change: None,
         }
     }
 
@@ -1393,8 +1541,44 @@ impl TitlebarMenu {
         self
     }
 
+    /// 叶子项点击回调：参数是 `TitlebarMenuItem::action`，未设置时回退到位置下标。
     pub fn on_item(mut self, cb: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_item = Some(Rc::new(cb));
+        self
+    }
+
+    /// 悬停进入某个顶级项（指针进入时回调一次；用于展开/收起子菜单）。
+    pub fn on_hover_item(mut self, cb: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover_item = Some(Rc::new(cb));
+        self
+    }
+
+    /// 当前展开的顶级子菜单下标（由调用方状态驱动，保证移入子菜单时不收起）。
+    pub fn open_submenu(mut self, index: Option<usize>) -> Self {
+        self.open_submenu = index;
+        self
+    }
+
+    /// 子菜单向面板左侧展开（等价 QMenu 在右侧空间不足时的自动翻转）。
+    /// 菜单按钮位于窗口右端时必须开启，否则子菜单会被窗口边缘裁掉。
+    pub fn submenu_left(mut self, left: bool) -> Self {
+        self.submenu_left = left;
+        self
+    }
+
+    /// 指针离开父项/子菜单面板后的延迟收起回调（QMenu 的悬停收回行为）。
+    ///
+    /// 回调在延迟到点且父项、子菜单面板都不再悬停时触发一次；调用方在
+    /// 回调里把 `open_submenu` 置空即可。不设置时子菜单只由调用方状态控制。
+    pub fn on_close_submenu(mut self, cb: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close_submenu = Some(Rc::new(cb));
+        self
+    }
+
+    /// 面板本身的悬停变化（含 `entered` 状态）。子菜单面板即嵌套的
+    /// `TitlebarMenu`，其根面板悬停用于判断指针是否仍在子菜单内。
+    pub fn on_hover_change(mut self, cb: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_hover_change = Some(Rc::new(cb));
         self
     }
 
@@ -1405,6 +1589,49 @@ impl TitlebarMenu {
     pub fn item_count(&self) -> usize {
         self.items.len()
     }
+
+    /// 清理菜单（含一级子菜单）遗留的 hover 状态。
+    ///
+    /// 菜单关闭时元素被卸载、收不到 hover-exit，光标若停在某项上会把
+    /// `hover` 标志留到下次打开。调用方在**打开菜单前**调用本函数。
+    pub fn reset_hover_flags(id: &ElementId, items: &[TitlebarMenuItem], cx: &mut App) {
+        // 面板自身的悬停（子菜单自动收起的判断依据）同样要清。
+        remove_flag(id, "hover", cx);
+        for (index, item) in items.iter().enumerate() {
+            let iid = child_id(id, format!("item-{index}"));
+            remove_flag(&iid, "hover", cx);
+            if !item.children.is_empty() {
+                let sub_id = child_id(id, format!("submenu-{index}"));
+                Self::reset_hover_flags(&sub_id, &item.children, cx);
+            }
+        }
+    }
+}
+
+/// 子菜单延迟收起：延迟到点后父项与子菜单面板都未悬停才回调。
+///
+/// 指针从父项移入子菜单时，同一帧内先收到父项 leave、再收到子菜单
+/// enter；延迟窗口让这次穿越不被误判为"离开"。
+fn schedule_submenu_close(
+    row_id: ElementId,
+    panel_id: ElementId,
+    close: Rc<dyn Fn(&mut Window, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(MENU_SUBMENU_CLOSE_DELAY_MS))
+            .await;
+        let _ = cx.update_window(handle, move |_, window, cx| {
+            if read_flag(&row_id, "hover", cx) || read_flag(&panel_id, "hover", cx) {
+                return;
+            }
+            close(window, cx);
+        });
+    })
+    .detach();
 }
 
 impl RenderOnce for TitlebarMenu {
@@ -1419,12 +1646,18 @@ impl RenderOnce for TitlebarMenu {
         let _ = MENU_PANEL_ALPHA;
         let id = self.id.clone();
         let on_item = self.on_item.clone();
+        let on_hover_item = self.on_hover_item.clone();
+        let on_close_submenu = self.on_close_submenu.clone();
+        let on_hover_change = self.on_hover_change.clone();
+        let open_submenu = self.open_submenu;
+        let submenu_left = self.submenu_left;
+        let size_mode = cx.dtk_theme().size_mode();
 
         // chameleon `CT_MenuItem::sizeHint` 的宽度公式：面板宽按项表逐项
         // `文本 + extra`（普通 60 / 紧凑 52，子菜单 +12）取最大，再 `max(162)`。
         // 测量与绘制同字体（TAB_FONT_FAMILY = gallery 根字体，见 tabbar 模块）。
         let width = menu_width_for_items_for(
-            cx.dtk_theme().size_mode(),
+            size_mode,
             self.items.iter().map(|i| (i.label.as_ref(), i.submenu)),
             |t| measure_text_width(window, t, TAB_FONT_FAMILY, MENU_FONT_SIZE),
         );
@@ -1440,92 +1673,231 @@ impl RenderOnce for TitlebarMenu {
                 );
             }
             let iid = child_id(&id, format!("item-{index}"));
+            // 子菜单面板 id（嵌套 TitlebarMenu 的根 id）：父项与面板的
+            // 悬停共同决定延迟收起是否生效。
+            let sub_panel_id = child_id(&id, format!("submenu-{index}"));
+            let has_children = !item.children.is_empty();
+            let open_here = open_submenu == Some(index) && has_children;
             let hovered = read_flag(&iid, "hover", cx) && !item.disabled;
-            let fg = if hovered { highlight_text } else { text };
-            let cb = on_item.clone();
+            // 子菜单展开时父项保持高亮（QMenu 行为），否则移入子菜单会“熄灯”。
+            let highlighted = hovered || open_here;
+            let fg = if highlighted { highlight_text } else { text };
             let disabled = item.disabled;
-            column = column.child(
-                div()
-                    .id(iid.clone())
-                    .mx(px(MENU_ITEM_MARGIN_X as f32))
-                    .h(px(MENU_ITEM_HEIGHT as f32))
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .rounded(px(MENU_ITEM_RADIUS as f32))
-                    .pl(px(MENU_TEXT_INSET as f32))
-                    .pr(px(MENU_TEXT_RIGHT as f32))
-                    .text_size(px(MENU_FONT_SIZE as f32))
-                    .line_height(px(MENU_LINE_HEIGHT as f32))
-                    .text_color(fg.to_hsla())
-                    .when(hovered, |d| d.bg(highlight.to_hsla()))
-                    .when(disabled, |d| d.opacity(0.4).cursor_default())
-                    .when(!disabled, |d| {
-                        d.cursor_pointer().on_hover({
-                            let id = iid.clone();
-                            move |entered: &bool, window: &mut Window, cx: &mut App| {
-                                set_flag(&id, "hover", *entered, window, cx);
+            let action = item.action.unwrap_or(index);
+            let submenu = item.submenu;
+            let checked = item.checked;
+            let label = item.label.clone();
+            let children = item.children;
+
+            let mut row = div()
+                .id(iid.clone())
+                .relative()
+                .mx(px(MENU_ITEM_MARGIN_X as f32))
+                .h(px(MENU_ITEM_HEIGHT as f32))
+                .flex()
+                .flex_row()
+                .items_start()
+                .rounded(px(MENU_ITEM_RADIUS as f32))
+                .pl(px(MENU_TEXT_INSET as f32))
+                .pr(px(MENU_TEXT_RIGHT as f32))
+                .text_size(px(MENU_FONT_SIZE as f32))
+                .line_height(px(MENU_LINE_HEIGHT as f32))
+                .text_color(fg.to_hsla())
+                .when(highlighted, |d| d.bg(highlight.to_hsla()))
+                .when(disabled, |d| d.opacity(0.4).cursor_default())
+                .when(!disabled, |d| {
+                    d.cursor_pointer().on_hover({
+                        let id = iid.clone();
+                        let hover_cb = on_hover_item.clone();
+                        let close_cb = on_close_submenu.clone();
+                        let panel_id = sub_panel_id.clone();
+                        move |entered: &bool, window: &mut Window, cx: &mut App| {
+                            set_flag(&id, "hover", *entered, window, cx);
+                            if *entered {
+                                if has_children {
+                                    if let Some(cb) = &hover_cb {
+                                        cb(index, window, cx);
+                                    }
+                                }
+                            } else if has_children && open_here {
+                                // 指针离开展开的父项：延迟检查是否也该收起
+                                //（移入子菜单面板则保留）。
+                                if let Some(cb) = &close_cb {
+                                    schedule_submenu_close(
+                                        id.clone(),
+                                        panel_id.clone(),
+                                        cb.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
+                        }
+                    })
+                })
+                .when(!disabled && has_children, |d| {
+                    d.when_some(on_hover_item.clone(), |d, cb| {
+                        d.on_click(move |_, window, cx| {
+                            cb(index, window, cx);
+                            cx.stop_propagation();
                         })
                     })
-                    .when(!disabled, |d| {
-                        d.when_some(cb, |d, cb| {
-                            d.on_click(move |_, window, cx| {
-                                cb(index, window, cx);
-                                cx.stop_propagation();
-                            })
+                })
+                .when(!disabled && !has_children, |d| {
+                    d.when_some(on_item.clone(), |d, cb| {
+                        d.on_click(move |_, window, cx| {
+                            cb(action, window, cx);
+                            cx.stop_propagation();
                         })
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .mt(px(MENU_TEXT_TOP as f32))
-                            .child(item.label.clone()),
+                });
+
+            // 勾选指示：Qt 把 indicator 画在文本左侧槽位（文本仍从 MENU_TEXT_INSET 起）。
+            if checked {
+                let check_fg = fg;
+                row = row.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let ox = f64::from(bounds.origin.x);
+                            let oy = f64::from(bounds.origin.y);
+                            let at = |x: f64, y: f64| {
+                                point(px((ox + x) as f32), px((oy + y) as f32))
+                            };
+                            let mut path = PathBuilder::stroke(px(1.6));
+                            path.move_to(at(3.5, 8.0));
+                            path.line_to(at(6.5, 11.0));
+                            path.line_to(at(12.0, 4.5));
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, check_fg.to_hsla());
+                            }
+                        },
                     )
-                    .when(item.submenu, |d| {
-                        // Qt `drawMenuItem`：箭头 icon rect = 项右缘 −16..−8、
-                        // 项中线 ±5（9×11），内容为 SP_ArrowEnter（go-next 主题
-                        // 图标）→ 墨迹 4×9 位于盒内 x 3..6、y 0..8。gpui 用
-                        // 1px 折线复刻该墨迹（盒顶 = item 顶 + 10，整数对齐）。
-                        d.child(
-                            div()
-                                .w(px(MENU_ARROW_WIDTH as f32))
-                                .h(px(MENU_ARROW_HEIGHT as f32))
-                                .mt(px(MENU_ARROW_TOP as f32))
-                                .child(canvas(
-                                    |_, _, _| (),
-                                    move |bounds, _, window, _| {
-                                        let ox = f64::from(bounds.origin.x);
-                                        let oy = f64::from(bounds.origin.y);
-                                        let at = |x: f64, y: f64| {
-                                            point(px((ox + x) as f32), px((oy + y) as f32))
-                                        };
-                                        let mut path = PathBuilder::stroke(px(1.2));
-                                        path.move_to(at(3.8, 0.5));
-                                        path.line_to(at(6.2, 4.5));
-                                        path.line_to(at(3.8, 8.5));
-                                        if let Ok(path) = path.build() {
-                                            window.paint_path(path, fg.to_hsla());
-                                        }
-                                    },
-                                )),
-                        )
-                    }),
-            );
+                    .absolute()
+                    .left(px(((MENU_TEXT_INSET - 16.0) / 2.0) as f32))
+                    .top(px(((MENU_ITEM_HEIGHT - 16.0) / 2.0) as f32))
+                    .w(px(16.))
+                    .h(px(16.)),
+                );
+            }
+
+            row = row
+                .child(
+                    div()
+                        .flex_1()
+                        .mt(px(MENU_TEXT_TOP as f32))
+                        .child(label),
+                )
+                .when(submenu, |d| {
+                    // Qt `drawMenuItem`：箭头 icon rect = 项右缘 −16..−8、
+                    // 项中线 ±5（9×11），内容为 SP_ArrowEnter（go-next 主题
+                    // 图标）→ 墨迹 4×9 位于盒内 x 3..6、y 0..8。gpui 用
+                    // 1px 折线复刻该墨迹（盒顶 = item 顶 + 10，整数对齐）。
+                    d.child(
+                        div()
+                            .w(px(MENU_ARROW_WIDTH as f32))
+                            .h(px(MENU_ARROW_HEIGHT as f32))
+                            .mt(px(MENU_ARROW_TOP as f32))
+                            .child(canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    let ox = f64::from(bounds.origin.x);
+                                    let oy = f64::from(bounds.origin.y);
+                                    let at = |x: f64, y: f64| {
+                                        point(px((ox + x) as f32), px((oy + y) as f32))
+                                    };
+                                    // 子菜单向左展开时箭头镜像为 <。
+                                    let mx = |x: f64| if submenu_left { 9.0 - x } else { x };
+                                    let mut path = PathBuilder::stroke(px(1.2));
+                                    path.move_to(at(mx(3.8), 0.5));
+                                    path.line_to(at(mx(6.2), 4.5));
+                                    path.line_to(at(mx(3.8), 8.5));
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, fg.to_hsla());
+                                    }
+                                },
+                            )),
+                    )
+                });
+
+            // 一级子菜单：顶对齐父项；默认从面板右缘展开，submenu_left 时
+            // 从面板左缘向左展开（窗口右端菜单避免被裁切，QMenu 翻转语义）。
+            if open_here {
+                let sub_width = menu_width_for_items_for(
+                    size_mode,
+                    children.iter().map(|item| (item.label.as_ref(), item.submenu)),
+                    |t| measure_text_width(window, t, TAB_FONT_FAMILY, MENU_FONT_SIZE),
+                );
+                let sub_x = if submenu_left {
+                    -(sub_width + MENU_ITEM_MARGIN_X)
+                } else {
+                    width - MENU_ITEM_MARGIN_X
+                };
+                let parent_cb = on_item.clone();
+                let close_cb = on_close_submenu.clone();
+                let panel_id = sub_panel_id.clone();
+                let row_id = iid.clone();
+                row = row.child(
+                    div()
+                        .absolute()
+                        .left(px(sub_x as f32))
+                        .top(px(0.))
+                        .child(
+                            TitlebarMenu::new(sub_panel_id.clone())
+                                .items(children)
+                                .open_submenu(None)
+                                .submenu_left(submenu_left)
+                                .on_item(move |sub_action, window, cx| {
+                                    if let Some(cb) = &parent_cb {
+                                        cb(sub_action, window, cx);
+                                    }
+                                })
+                                // 指针离开子菜单面板 → 延迟检查收起（父项
+                                // 与面板都无人悬停时回调）。
+                                .on_hover_change(move |entered, window, cx| {
+                                    if entered {
+                                        return;
+                                    }
+                                    if let Some(cb) = &close_cb {
+                                        schedule_submenu_close(
+                                            row_id.clone(),
+                                            panel_id.clone(),
+                                            cb.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        ),
+                );
+            }
+
+            column = column.child(row);
         }
 
         // 面板：chameleon PE_PanelMenu（window α0.3）+ DXcb 1px 8% 边框、radius 12。
         // 边框用 canvas 画在元素边界内 0.5px（div 的 border_1 会压缩内容 1px，
         // 而 QMenu 的边框画在客户区外，内容布局不受影响）。
+        // 不裁切内容：子菜单要向右溢出面板边界。
         let border_color = border.to_hsla();
+        let panel_hover = on_hover_change.clone();
         div()
-            .id(id)
+            .id(id.clone())
             .w(px(width as f32))
             .font_family(TAB_FONT_FAMILY)
             .rounded(px(MENU_RADIUS as f32))
             .bg(panel.to_hsla())
             .shadow(vec![menu_box_shadow()])
-            .overflow_hidden()
+            // 面板悬停：子菜单自动收起时用来判断指针是否仍在面板内。
+            .on_hover({
+                let id = id.clone();
+                move |entered: &bool, window: &mut Window, cx: &mut App| {
+                    set_flag(&id, "hover", *entered, window, cx);
+                    if let Some(cb) = &panel_hover {
+                        cb(*entered, window, cx);
+                    }
+                }
+            })
             .child(column)
             .child(
                 canvas(
@@ -1559,10 +1931,11 @@ impl RenderOnce for TitlebarMenu {
 // 窗口壳
 // ---------------------------------------------------------------------------
 
-/// DMainWindow 的窗口壳：18 圆角 + 1px 边框 + 客户端阴影边距。
+/// DMainWindow 的窗口壳：12 圆角 + 1px 边框 + 客户端阴影边距。
 ///
 /// 内容由调用方组装（标题栏 / 内容区 / 侧边栏）；本元素只负责窗口外层
-/// 观感与圆角裁切。
+/// 观感与圆角裁切。作为**真实顶窗**使用时调 [`WindowFrame::top_level`]，
+/// 不预留客户端阴影边距（阴影由合成器绘制）。
 #[derive(gpui_kit::IntoElement)]
 pub struct WindowFrame {
     id: ElementId,
@@ -1571,6 +1944,10 @@ pub struct WindowFrame {
     fullscreen: bool,
     shadow: bool,
     active: bool,
+    margin: Option<f64>,
+    /// 真实顶窗壳：最大化/全屏状态直接从 `Window` 判定（含窗管状态位
+    /// 滞后时的几何兜底），调用方不必手动传状态。
+    top_level: bool,
     child: AnyElement,
 }
 
@@ -1583,8 +1960,19 @@ impl WindowFrame {
             fullscreen: false,
             shadow: true,
             active: true,
+            margin: None,
+            top_level: false,
             child: child.into_any_element(),
         }
+    }
+
+    /// 顶窗模式：不预留客户端阴影边距（顶窗阴影由合成器绘制），
+    /// 圆角与 1px 边框保持 DTK 观感。
+    pub fn top_level(mut self) -> Self {
+        self.margin = Some(0.0);
+        self.shadow = false;
+        self.top_level = true;
+        self
     }
 
     pub fn radius(mut self, radius: f64) -> Self {
@@ -1616,10 +2004,15 @@ impl WindowFrame {
 }
 
 impl RenderOnce for WindowFrame {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = cx.dtk_palette().clone();
-        let (radius, margin, shadow) =
-            window_shell_metrics(self.radius, self.maximized, self.fullscreen);
+        // 顶窗壳自己判定最大化/全屏（所有基于 widgets 的应用自动生效）；
+        // 页内模拟窗口仍由调用方显式设置状态。
+        let maximized =
+            self.maximized || (self.top_level && window_is_screen_filled(window, cx));
+        let fullscreen = self.fullscreen || (self.top_level && window.is_fullscreen());
+        let (radius, margin, shadow) = window_shell_metrics(self.radius, maximized, fullscreen);
+        let margin = self.margin.unwrap_or(margin);
         let shadow = shadow && self.shadow;
         let border = window_border_color(&p).to_hsla();
         div()
@@ -1728,6 +2121,40 @@ mod tests {
     }
 
     #[test]
+    fn top_level_frame_drops_client_shadow_margin() {
+        // 默认（演示用窗口壳）保留 24px 阴影边距。
+        let framed = WindowFrame::new("framed", div());
+        assert_eq!(framed.margin, None);
+        assert!(framed.shadow);
+        // 顶窗模式：边距 0、关闭客户端阴影（阴影交给合成器）。
+        let top = WindowFrame::new("top", div()).top_level();
+        assert_eq!(top.margin, Some(0.0));
+        assert!(!top.shadow);
+        // 最大化/全屏仍按 shell metrics 收圆角（top_level 只覆盖 margin）。
+        assert_eq!(
+            window_shell_metrics(WINDOW_RADIUS, true, false).0,
+            0.0
+        );
+    }
+
+    #[test]
+    fn screen_fill_detection_covers_maximize_and_fullscreen() {
+        // 3840×2160 显示器（1.5× 缩放时窗口逻辑 1000×760 → 物理 1500×1140）。
+        let (dw, dh) = (3840.0, 2160.0);
+        // 浮动窗口：远小于显示区。
+        assert!(!fills_display(1500.0, 1140.0, dw, dh));
+        // 最大化：X11 最大化后高度扣掉任务栏（2075），横向贴满视为铺满。
+        assert!(fills_display(dw, 2075.0, dw, dh));
+        // 全屏：完全等于显示区。
+        assert!(fills_display(dw, dh, dw, dh));
+        // 左右半屏平铺：高度够但横向不贴满。
+        assert!(!fills_display(dw / 2.0, 2075.0, dw, dh));
+        // 横向容差 2px：仅 1px 误差仍算铺满，超过 2px 不算。
+        assert!(fills_display(dw - 1.0, 2075.0, dw, dh));
+        assert!(!fills_display(dw - 3.0, 2075.0, dw, dh));
+    }
+
+    #[test]
     fn center_insets_center_on_whole_titlebar() {
         // T55 探针：左区 95（图标槽 42 + 间距 5 + 侧栏钮 48）、右区 200 →
         // 中央区左缩 105，标题区 200..500（QT 标题墨迹 257..442）
@@ -1770,6 +2197,29 @@ mod tests {
             |t| if t == "粘贴" { 32.0 } else if t == "新建文档" { 64.0 } else { 128.0 },
         );
         assert_eq!(w2, 188.0);
+    }
+
+    #[test]
+    fn menu_items_support_submenus_and_checks() {
+        let theme = TitlebarMenuItem::new("主题").children(vec![
+            TitlebarMenuItem::new("浅色").action(10).checked(true),
+            TitlebarMenuItem::new("深色").action(11),
+            TitlebarMenuItem::new("跟随系统").action(12),
+        ]);
+        assert!(theme.is_submenu(), "children() 应隐式置位子菜单箭头");
+        assert_eq!(theme.children_items().len(), 3);
+        assert!(theme.children_items()[0].is_checked());
+        assert!(!theme.children_items()[1].is_checked());
+        assert_eq!(theme.children_items()[1].action_id(), Some(11));
+        assert_eq!(theme.children_items()[2].action_id(), Some(12));
+        // 子菜单按子项文本自行量宽：跟随系统 64 + 60 = 124 < 162 下限。
+        let submenu_width = menu_width_for_items(
+            [("浅色", false), ("深色", false), ("跟随系统", false)],
+            |t| if t == "跟随系统" { 64.0 } else { 32.0 },
+        );
+        assert_eq!(submenu_width, MENU_MIN_WIDTH);
+        // 顶级项带子菜单时额外 +12（128 + 60 + 12 = 200 > 162 下限）。
+        assert_eq!(menu_width_for_items([("主题", true)], |_| 128.0), 200.0);
     }
 
     #[test]
