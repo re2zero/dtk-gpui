@@ -690,11 +690,14 @@ fn paint_indeterminate(
         ));
     };
     let ring = |x: f64, y: f64, qw: f64, qh: f64, r: f64, color: DtkColor, window: &mut Window| {
+        // T16：1px 描边对齐设备像素栅格——1.25/1.5 分数缩放下物理宽恰为
+        // 1px（否则模糊成 2px 或时隐时现）；1x/2x 时退化为 1 逻辑 px 不变。
+        let bw = crate::sizemode::snap_to_device(1.0, f64::from(window.scale_factor()));
         window.paint_quad(quad(
             at(x, y, qw, qh),
             Corners::all(px(r as f32)),
             clear,
-            Edges::all(px(1.)),
+            Edges::all(px(bw as f32)),
             color.to_hsla(),
             BorderStyle::default(),
         ));

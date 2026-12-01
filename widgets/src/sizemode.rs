@@ -710,6 +710,32 @@ mod tests {
         assert_eq!(line_edit_height(SizeMode::Normal, 35.0), 41.0);
     }
 
+    /// T16 验收：发丝线/描边在 1/1.25/1.5/2 倍下对齐设备像素栅格
+    /// （物理宽必为整数——不发虚、不重叠采样；0.5 物理像素的半格
+    /// 按 round-half-up 归并到相邻整格，1.5x 下 1px 线 = 2 物理像素）。
+    #[test]
+    fn fractional_scale_hairlines_align_to_device_grid() {
+        for dpr in [1.0, 1.25, 1.5, 2.0] {
+            let phys = snap_to_device(1.0, dpr) * dpr;
+            assert!(
+                (phys - phys.round()).abs() < 1e-9,
+                "dpr={dpr}: 1px 发丝线物理宽 {phys} 必须落在整设备像素"
+            );
+        }
+        // 具体值锚定（round-half-up；整数倍下逻辑宽保持不变——2x 的 1px
+        // 逻辑线本就落在 2 物理像素整格，无需改写）。
+        assert_eq!(snap_to_device(1.0, 1.0), 1.0); // 1 物理像素
+        assert_eq!(snap_to_device(1.0, 1.25), 0.8); // 1 物理像素
+        assert_eq!(snap_to_device(1.0, 1.5), 4.0 / 3.0); // 2 物理像素
+        assert_eq!(snap_to_device(1.0, 2.0), 1.0); // 2 物理像素
+        // 粗线/分隔线：靠到最近的设备像素。
+        assert_eq!(snap_to_device(2.0, 1.25), 2.4); // 3 物理像素
+        assert_eq!(snap_to_device(2.0, 1.5), 2.0); // 3 物理像素
+        // device_px 同步锚定（1.25/1.5 常见分数缩放整像素落点）。
+        assert_eq!(device_pixels(1.0, 1.25), 1.0);
+        assert_eq!(device_pixels(16.0, 1.5), 24.0);
+    }
+
     #[test]
     fn font_metrics_line_height_injection_anchored_to_constant() {
         // T6 注入语义：主题默认回退行高与 APP_FONT_LINE_HEIGHT 锚定一致
