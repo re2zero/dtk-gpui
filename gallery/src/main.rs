@@ -31,29 +31,92 @@ use gpui_kit::{
 use icons::DtkIconState;
 use theme::{DtkTheme, FontConfig};
 
-fn main() {
-    let mut dark = false;
-    let mut system = false;
-    let mut compact = false;
-    let mut scale: Option<f64> = None;
-    let mut screenshot: Option<String> = None;
-    let mut page: Option<String> = None;
-    let mut it = std::env::args().skip(1);
+/// T21：locale 决策链（纯函数便于测试）：
+/// `--locale` > `DTK_LOCALE` > 系统探测 > zh-CN 基线；空值跳过。
+fn resolve_locale(cli: Option<String>, env: Option<String>, detected: String) -> String {
+    if let Some(l) = cli.filter(|s| !s.trim().is_empty()) {
+        return l;
+    }
+    if let Some(e) = env.filter(|s| !s.trim().is_empty()) {
+        return e;
+    }
+    if detected == "en" {
+        // 无系统 locale 信息时保住中文视觉基线。
+        "zh-CN".to_string()
+    } else {
+        detected
+    }
+}
+
+/// T22：CLI 参数（可测试的纯解析；`--smoke`/`--system-icons` 为跨平台冒烟项）。
+#[derive(Debug, Default, PartialEq)]
+struct Cli {
+    dark: bool,
+    system: bool,
+    compact: bool,
+    scale: Option<f64>,
+    screenshot: Option<String>,
+    page: Option<String>,
+    locale: Option<String>,
+    /// 冒烟：创建窗口渲染数秒后退出（退出码 = 冒烟结果；不依赖 X11 工具链）。
+    smoke: bool,
+    /// Linux 系统图标链开关（其他平台 set_system_icons(true) 是 no-op + warn）。
+    system_icons: bool,
+}
+
+fn parse_cli<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
+    let mut c = Cli::default();
+    let mut it = args.into_iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--dark" => dark = true,
-            "--system" => system = true,
-            "--compact" => compact = true,
-            "--scale" => scale = it.next().and_then(|v| v.parse().ok()),
-            "--screenshot" => {
-                screenshot = it.next();
-                SCREENSHOT_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
+            "--dark" => c.dark = true,
+            "--system" => c.system = true,
+            "--compact" => c.compact = true,
+            "--scale" => {
+                c.scale = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--scale 需要数值参数")?,
+                )
             }
-            "--page" => page = it.next(),
-            other => eprintln!(
-                "未知参数 {other}（--page <Name> / --dark / --system / --compact / --scale <dpr> / --screenshot <path>）"
-            ),
+            "--screenshot" => {
+                c.screenshot = Some(it.next().ok_or("--screenshot 需要路径参数")?);
+            }
+            "--page" => c.page = Some(it.next().ok_or("--page 需要页名参数")?),
+            "--locale" => c.locale = Some(it.next().ok_or("--locale 需要语言参数")?),
+            "--smoke" => c.smoke = true,
+            "--system-icons" => c.system_icons = true,
+            other => {
+                return Err(format!(
+                    "未知参数 {other}（--page <Name> / --dark / --system / --compact / --scale <dpr> / --locale <l> / --system-icons / --smoke / --screenshot <path>）"
+                ))
+            }
         }
+    }
+    Ok(c)
+}
+
+fn main() {
+    let cli = match parse_cli(std::env::args().skip(1).collect::<Vec<_>>()) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(2);
+        }
+    };
+    let Cli {
+        dark,
+        system,
+        compact,
+        scale,
+        screenshot,
+        page,
+        locale,
+        smoke,
+        system_icons,
+    } = cli;
+    if screenshot.is_some() {
+        SCREENSHOT_MODE.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // HiDPI：gpui-pre 的 X11 后端在创建窗口前读 GPUI_X11_SCALE_FACTOR
     // （gpui-pre-linux client.rs:80；winit 的 WINIT_X11_SCALE_FACTOR 对 gpui 无效）。
@@ -105,9 +168,14 @@ fn main() {
                     ..FontConfig::system()
                 },
             );
-            // T19/T21：文案走 i18n；默认 zh-CN（DTK 视觉 oracle 基线），
-            // DTK_LOCALE 环境变量可覆盖（--locale 参数在 T21 接入 CLI）。
-            widgets::i18n::set_locale(&std::env::var("DTK_LOCALE").unwrap_or_else(|_| "zh-CN".into()));
+            // T21：语言切换——--locale > DTK_LOCALE > 系统探测 > zh-CN 基线
+            // （DTK 视觉 oracle）。set_locale 同时切换 gpui-kit component 目录。
+            let locale = resolve_locale(
+                locale,
+                std::env::var("DTK_LOCALE").ok(),
+                widgets::i18n::detect_locale(),
+            );
+            widgets::i18n::set_locale(&locale);
             DtkIconState::init(cx);
 
             let options = WindowOptions {
@@ -140,8 +208,90 @@ fn main() {
             })
             .expect("failed to open gallery window");
 
+            // T22：--system-icons 开 Linux 系统图标链（其他平台 no-op + warn）。
+            if system_icons {
+                icons::set_system_icons(true);
+            }
+            // T22：--smoke 跨平台冒烟——窗口创建 + 渲染数秒后以 0 退出；
+            // 崩溃/恐慌以非 0 退出码暴露，CI/无头环境可用。
+            if smoke {
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    println!("[gallery] smoke OK（窗口创建 + 渲染无崩溃）");
+                    crate::capture::exit_immediately(0);
+                });
+            }
             if let Some(path) = screenshot {
                 capture_and_exit(path);
             }
         });
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::*;
+
+    /// T21 验收：语言切换决策链 + 切换后翻译跟随（共享全局 locale）。
+    #[test]
+    fn locale_switch() {
+        // 优先级：--locale > DTK_LOCALE > 系统 > zh-CN 基线。
+        assert_eq!(
+            resolve_locale(Some("en".into()), Some("zh-CN".into()), "zh-CN".into()),
+            "en"
+        );
+        assert_eq!(
+            resolve_locale(None, Some("en".into()), "zh-CN".into()),
+            "en"
+        );
+        assert_eq!(
+            resolve_locale(None, None, "zh-CN".into()),
+            "zh-CN"
+        );
+        // 无系统 locale 信息（en）→ 保住中文视觉基线。
+        assert_eq!(resolve_locale(None, None, "en".into()), "zh-CN");
+        // 空串参数视为未提供。
+        assert_eq!(resolve_locale(Some("".into()), None, "en".into()), "zh-CN");
+        // 切换后 widgets 双目录翻译跟随（zh-CN = 中文基线）。
+        widgets::i18n::set_locale("zh-CN");
+        assert_eq!(widgets::i18n::t("dtk.dialog.ok"), "确定");
+        assert_eq!(widgets::i18n::locale(), "zh-CN");
+        widgets::i18n::set_locale("en");
+        assert_eq!(widgets::i18n::t("dtk.dialog.ok"), "OK");
+        // 复位基线，避免影响其他测试。
+        widgets::i18n::set_locale("zh-CN");
+    }
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// T22 验收：CLI 解析（--page/--scale/--smoke/--locale/--system-icons 等）
+    /// 与错误路径（未知参数/缺值）。
+    #[test]
+    fn cli_smoke() {
+        // 全参数解析。
+        let c = parse_cli(args(&[
+            "--page", "Slider", "--dark", "--system", "--compact", "--scale", "1.5",
+            "--locale", "en", "--system-icons", "--smoke",
+            "--screenshot", "/tmp/x.png",
+        ]))
+        .unwrap();
+        assert!(c.dark && c.system && c.compact && c.smoke && c.system_icons);
+        assert_eq!(c.page.as_deref(), Some("Slider"));
+        assert_eq!(c.scale, Some(1.5));
+        assert_eq!(c.locale.as_deref(), Some("en"));
+        assert_eq!(c.screenshot.as_deref(), Some("/tmp/x.png"));
+        // 缺省值。
+        let c = parse_cli(args(&[])).unwrap();
+        assert_eq!(c, Cli::default());
+        // 未知参数 / 缺值 → Err（冒烟退出码路径：main 以 2 退出）。
+        assert!(parse_cli(args(&["--nope"])).is_err());
+        assert!(parse_cli(args(&["--page"])).is_err());
+        assert!(parse_cli(args(&["--scale", "abc"])).is_err());
+    }
 }
