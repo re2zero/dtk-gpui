@@ -13,10 +13,12 @@
 pub mod color;
 pub mod font;
 pub mod palette;
+pub mod scale;
 pub mod state;
 pub mod theme_json;
 
 pub use color::{adjust_color, adjust_lightness, blend_color, to_color_type, ColorType, DtkColor};
 pub use font::{DtkThemeFontExt, FontConfig, TextMetrics};
 pub use palette::{ColorGroup, DRole, Palette, Role};
+pub use scale::{device_px, sanitize_dpr, snap_to_device};
 pub use state::{ActiveDtkTheme, DtkTheme, SizeMode};

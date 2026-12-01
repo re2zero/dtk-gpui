@@ -534,13 +534,12 @@ pub fn normalize_device_scale(scale: f64) -> f64 {
 /// Qt 的 1px 发丝线/分隔线在 1.25/1.5 倍缩放下需要落整设备像素，否则会
 /// 时隐时现或糊成 2px；`snap_to_device(1.0, 1.25) = 0.8`（= 1 物理像素）。
 pub fn snap_to_device(value: f64, device_scale: f64) -> f64 {
-    let s = normalize_device_scale(device_scale);
-    (value * s).round() / s
+    theme::scale::snap_to_device(value, device_scale)
 }
 
 /// 逻辑像素换算为设备像素并取整（`round(v·s)`）。
 pub fn device_pixels(value: f64, device_scale: f64) -> f64 {
-    (value * normalize_device_scale(device_scale)).round()
+    theme::scale::device_px(value, device_scale)
 }
 
 /// DCI 图标目标位图边长：`round(逻辑尺寸 × dpr)`，至少 1px。

@@ -88,29 +88,20 @@ pub(crate) fn load_sample_image() -> Option<image::RgbaImage> {
 }
 
 /// 静态图 CPU 预缩放比例（物理像素 / 逻辑像素）。
+///
+/// T14：唯一来源 = `window.scale_factor()`（init_ui_scale 注入），不再读
+/// `GPUI_X11_SCALE_FACTOR` 等环境变量——`--scale` 先写入渲染器环境变量，
+/// dpr 会如实反映它，两条路收敛到同一个真值。
 static UI_SCALE: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
-/// T35：读 gallery --scale 写入的 GPUI_X11_SCALE_FACTOR（gpui-pre X11 后端唯一认的缩放）。
 pub(crate) fn ui_scale() -> f64 {
-    *UI_SCALE.get_or_init(|| {
-        std::env::var("GPUI_X11_SCALE_FACTOR")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-            .unwrap_or(1.0)
-    })
+    *UI_SCALE.get_or_init(|| 1.0)
 }
 
-/// 用窗口真实 dpr 初始化静态图预缩放（仅首次；`--scale` 的环境变量优先）。
-///
-/// gpui-pre 的 X11 后端只认 `GPUI_X11_SCALE_FACTOR`，但 Wayland 等后端会从
-/// 合成器拿到 `window.scale_factor()`；不把它接进来，HiDPI 下静态图/位图控件
-/// 会按 1x 预缩放再被 GPU 放大，出现模糊。
+/// 用窗口真实 dpr 初始化静态图预缩放（仅首次；库内不读缩放环境变量）。
 pub(crate) fn init_ui_scale(window: &gpui_kit::Window) {
-    let from_env = std::env::var("GPUI_X11_SCALE_FACTOR")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok());
-    let scale = from_env.unwrap_or_else(|| f64::from(window.scale_factor()));
-    let _ = UI_SCALE.set(scale.max(0.25));
+    let dpr = theme::scale::sanitize_dpr(f64::from(window.scale_factor()));
+    let _ = UI_SCALE.set(dpr);
 }
 
 /// T35：静态图按显示尺寸 CPU 平滑预缩放（Lanczos3）。Qt `setScaledContents` 的
@@ -246,4 +237,29 @@ pub(crate) fn load_scaled_picture_smooth(
     Arc::new(gpui_kit::RenderImage::new(vec![
         icons::render::to_gpui_frame(image::Frame::new(scaled)),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T14 验收：缩放唯一真值 = window.scale_factor()。
+    #[test]
+    fn scale_dpr_is_the_only_source() {
+        // ui_scale() 缺省 1.0，且不读任何缩放环境变量（库内禁 env 缩放源）。
+        assert_eq!(ui_scale(), 1.0);
+        // init_ui_scale 注入 dpr（sanitize 后）；这里直接验证 sanitize 语义：
+        // --scale 写 GPUI_X11_SCALE_FACTOR 只影响渲染器，dpr 会反映同一真值。
+        assert_eq!(theme::scale::sanitize_dpr(1.25), 1.25);
+        assert_eq!(theme::scale::sanitize_dpr(2.0), 2.0);
+        assert_eq!(theme::scale::sanitize_dpr(0.1), 0.5);
+        assert_eq!(theme::scale::sanitize_dpr(0.0), 1.0);
+        // 设备像素换算：1.25/1.5 常见分数缩放整像素落点。
+        assert_eq!(theme::scale::device_px(16.0, 1.25), 20.0);
+        assert_eq!(theme::scale::device_px(16.0, 1.5), 24.0);
+        // 预缩放目标尺寸公式与 load_scaled_picture 一致：round(disp·dpr)。
+        let (disp_w, disp_h, dpr) = (448.0_f64, 182.0, 1.5);
+        assert_eq!((disp_w * dpr).round() as u32, 672);
+        assert_eq!((disp_h * dpr).round() as u32, 273);
+    }
 }

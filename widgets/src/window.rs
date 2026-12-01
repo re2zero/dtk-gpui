@@ -2477,6 +2477,32 @@ mod tests {
         assert!(found, "close glyph has ink");
     }
 
+    /// T15 验收：字形位图缓存键含物理尺寸（size × dpr），dpr 变化必然
+    /// miss 并按新物理分辨率重栅格化，而不是复用 1x 位图（HiDPI 发糊根因）。
+    #[test]
+    fn hidpi_glyph_cache_keys_on_dpr() {
+        let red = DtkColor::from_rgba8(255, 0, 0, 255);
+        let g1 = glyph_image_at(WindowGlyph::Close, red, 10.0, 1.0).unwrap();
+        let g2 = glyph_image_at(WindowGlyph::Close, red, 10.0, 2.0).unwrap();
+        // 不同 dpr → 不同缓存条目（非同一 Arc），物理尺寸 = round(size·dpr)。
+        assert!(!Arc::ptr_eq(&g1, &g2));
+        let w1 = image_w(&g1);
+        let w2 = image_w(&g2);
+        assert_eq!(w1, 10, "1x 物理宽 = 逻辑尺寸");
+        assert_eq!(w2, 20, "2x 物理宽 = 逻辑尺寸 × dpr");
+        // 同 dpr 重复请求命中同一缓存（Arc 复用 = gpui 纹理不重传）。
+        let g1b = glyph_image_at(WindowGlyph::Close, red, 10.0, 1.0).unwrap();
+        assert!(Arc::ptr_eq(&g1, &g1b));
+        // dpr 变化的完整链：新 dpr 的键 miss → 新位图；旧键条目仍在（LRU 上限内）。
+        let g15 = glyph_image_at(WindowGlyph::Close, red, 10.0, 1.5).unwrap();
+        assert_eq!(image_w(&g15), 15);
+    }
+
+    /// RenderImage 物理宽（帧 0 的位图宽）。
+    fn image_w(img: &Arc<RenderImage>) -> u32 {
+        u32::from(img.size(0).width)
+    }
+
     #[test]
     fn glyph_image_is_cached_per_color() {
         let red = DtkColor::from_rgba8(255, 0, 0, 255);

@@ -77,8 +77,15 @@ fn normalize_locale(raw: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 全局 locale 是进程级状态：并发测试用同一把锁串行化 locale 切换。
+    static LOCALE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn locale_guard() -> std::sync::MutexGuard<'static, ()> {
+        LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn i18n_shared_locale() {
+        let _g = locale_guard();
         // T18 验收：切 locale 同时作用于本库目录与 gpui-kit 全局态。
         set_locale("zh-CN");
         assert_eq!(locale(), "zh-CN");
@@ -102,6 +109,7 @@ mod tests {
     /// 且 zh-CN 值 = 旧中文基线（视觉对照不变）。
     #[test]
     fn i18n_keys_exist() {
+        let _g = locale_guard();
         let mut keys: Vec<&'static str> =
             crate::filedialog::FileSidebarKey::ALL.iter().map(|k| k.label_key()).collect();
         keys.push(crate::dialogs::INPUT_DIALOG_OK_KEY);
