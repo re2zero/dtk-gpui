@@ -8,6 +8,14 @@ description = "DCI icon container parsing, DTK icon lookup chain, Icon::from_the
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
+log = "0.4"
 theme = { path = "../theme" }
 usvg = { version = "0.46", default-features = false }
 resvg = { version = "0.46", default-features = false }
+
+[build-dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+serde_json = "1"

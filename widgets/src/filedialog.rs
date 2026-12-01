@@ -2834,6 +2834,48 @@ mod tests {
         assert!(!FileSidebarKey::Home.separator_after());
     }
 
+    /// T12：FileDialog 文件类型图标全部可由内嵌包解析（不依赖系统图标链）。
+    #[test]
+    fn file_icons_resolve() {
+        // entry_icon_name 的全部映射名（目录 10 + 扩展名 8）必须在内嵌集合里。
+        let dir_icons = [
+            "folder-desktop", "folder-documents", "folder-downloads", "folder-music",
+            "folder-pictures", "folder-videos", "folder-recent", "user-trash",
+            "network-workgroup", "computer", "folder",
+        ];
+        let file_icons = [
+            "image-x-generic", "audio-x-generic", "video-x-generic", "application-pdf",
+            "application-x-archive", "application-json", "text-plain",
+        ];
+        let bundled = icons::bundled_icon_names();
+        for name in dir_icons.iter().chain(file_icons.iter()) {
+            assert!(
+                bundled.binary_search(name).is_ok(),
+                "FileDialog 图标 {name} 未内嵌（跨平台会渲染空盒子）"
+            );
+        }
+        // 实际映射逐项复核：条目名 → 图标名 → 内嵌命中。
+        let samples = [
+            ("Desktop", true), ("文档", true), ("下载", true), ("音乐", true),
+            ("图片", true), ("视频", true), ("Recent", true), ("Trash", true),
+            ("SnapDrop", true), ("Computer", true), ("hello", true),
+            ("a.png", false), ("b.mp3", false), ("c.mkv", false), ("d.pdf", false),
+            ("e.zip", false), ("f.json", false), ("g.rs", false),
+        ];
+        for (name, is_dir) in samples {
+            let kind = if is_dir {
+                FileEntryKind::Dir
+            } else {
+                FileEntryKind::File
+            };
+            let icon = entry_icon_name(name, kind);
+            assert!(
+                bundled.binary_search(&icon).is_ok(),
+                "{name} → {icon} 未内嵌"
+            );
+        }
+    }
+
     #[test]
     fn filedialog_xdg_user_dirs_resolve_localized_names() {
         let root = std::env::temp_dir().join(format!(

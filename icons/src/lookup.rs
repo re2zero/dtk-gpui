@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui_kit::{
+    AnyElement,
     div, img, px, App, Global, Hsla, IntoElement, ObjectFit, Pixels, RenderImage, RenderOnce,
     SharedString, Styled as _, StyledImage as _, Window,
 };
@@ -24,6 +25,7 @@ use image::Frame;
 use theme::{ActiveDtkTheme as _, DtkColor};
 
 use crate::dci::{DciError, DciFile};
+use crate::IconFormat;
 use crate::layout::{DciTheme, IconSet, Mode, ScalableLayer};
 use crate::render::{paint_layer, DciIconPalette};
 
@@ -260,24 +262,70 @@ pub fn find_xdg_icon(icon_name: &str, theme: &str, size_pref: u32) -> Option<Pat
 
 #[derive(Clone, Debug)]
 pub enum ResolvedIcon {
+    /// 系统 DCI（按文件路径解析，`DtkIconState::icon_set` 缓存）。
     Dci(PathBuf),
+    /// 字节 DCI（运行时注册/内嵌；key 带来源前缀进 icon_sets 缓存）。
+    DciBytes { key: String, bytes: Arc<Vec<u8>> },
     Svg { path: PathBuf, bytes: Arc<Vec<u8>> },
     Png { path: PathBuf, bytes: Arc<Vec<u8>> },
 }
 
+/// 全链未命中的名字告警去重（每名一次，避免热路径刷屏）。
+fn warn_missing(name: &str) {
+    static WARNED: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let set = WARNED.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if set.lock().unwrap().insert(name.to_string()) {
+        log::warn!("DtkIcon: 图标 {name} 运行时/内嵌/系统链均未命中，渲染空盒子");
+    }
+}
+
 impl ResolvedIcon {
+    /// 字节图标 → 解析结果（key 前缀区分缓存来源）。
+    fn from_bytes(icon_name: &str, source: &str, format: IconFormat, bytes: Arc<Vec<u8>>) -> Self {
+        match format {
+            IconFormat::Dci => Self::DciBytes {
+                key: format!("{source}:{icon_name}"),
+                bytes,
+            },
+            IconFormat::Svg => Self::Svg {
+                path: PathBuf::from(format!("{source}:{icon_name}")),
+                bytes,
+            },
+            IconFormat::Png => Self::Png {
+                path: PathBuf::from(format!("{source}:{icon_name}")),
+                bytes,
+            },
+        }
+    }
+
+    /// 解析优先级（T11）：运行时注册 > 内嵌 builtin > 系统链（可选）。
     pub fn resolve(icon_name: &str, theme: &str, size_pref: u32) -> Option<Self> {
-        if let Some(path) = find_dci_icon_file(icon_name, theme) {
-            return Some(Self::Dci(path));
+        // 1) 运行时注册
+        if let Some((format, bytes)) = crate::registry::lookup_runtime(icon_name) {
+            let bytes = Arc::new(Vec::from(&bytes[..]));
+            return Some(Self::from_bytes(icon_name, "runtime", format, bytes));
         }
-        if let Some(path) = find_xdg_icon(icon_name, theme, size_pref) {
-            let bytes = std::fs::read(&path).ok()?;
-            let bytes = Arc::new(bytes);
-            return Some(match path.extension().and_then(|e| e.to_str()) {
-                Some("svg") => Self::Svg { path, bytes },
-                _ => Self::Png { path, bytes },
-            });
+        // 2) 内嵌 builtin（bundled_icon_names 有序，二分）
+        if let Ok(idx) = crate::bundled_icon_names().binary_search(&icon_name) {
+            let asset = &crate::bundled_icons()[idx];
+            let bytes = Arc::new(Vec::from(asset.bytes));
+            return Some(Self::from_bytes(icon_name, "bundled", asset.format, bytes));
         }
+        // 3) 系统图标链（仅 Linux + 显式开启）
+        if crate::registry::system_icons_enabled() {
+            if let Some(path) = find_dci_icon_file(icon_name, theme) {
+                return Some(Self::Dci(path));
+            }
+            if let Some(path) = find_xdg_icon(icon_name, theme, size_pref) {
+                let bytes = std::fs::read(&path).ok()?;
+                let bytes = Arc::new(bytes);
+                return Some(match path.extension().and_then(|e| e.to_str()) {
+                    Some("svg") => Self::Svg { path, bytes },
+                    _ => Self::Png { path, bytes },
+                });
+            }
+        }
+        warn_missing(icon_name);
         None
     }
 }
@@ -418,6 +466,23 @@ impl DtkIconState {
             .clone()
     }
 
+    /// 字节 DCI 的 IconSet 缓存（key = "runtime:name"/"bundled:name" 伪路径）。
+    fn icon_set_bytes(
+        &self,
+        key: &Path,
+        bytes: Arc<Vec<u8>>,
+    ) -> Result<Arc<IconSet>, Arc<String>> {
+        let mut cache = self.icon_sets.lock().unwrap();
+        cache
+            .entry(key.to_path_buf())
+            .or_insert_with(|| {
+                DciFile::from_bytes(bytes.to_vec())
+                    .map(|f| Arc::new(IconSet::from_dci(&f)))
+                    .map_err(|e: DciError| Arc::new(e.to_string()))
+            })
+            .clone()
+    }
+
     fn bytes(&self, path: &Path) -> Option<Arc<Vec<u8>>> {
         let mut cache = self.file_bytes.lock().unwrap();
         cache
@@ -505,6 +570,11 @@ pub struct DtkIcon {
 }
 
 impl DtkIcon {
+    /// 空盒子占位（缺图标不崩溃；warn 在 resolve 层已做去重）。
+    fn empty_icon(&self) -> AnyElement {
+        div().w(self.size).h(self.size).into_any_element()
+    }
+
     pub fn from_theme(name: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
@@ -565,8 +635,23 @@ impl RenderOnce for DtkIcon {
         };
 
         match &*icon {
-            ResolvedIcon::Dci(path) => {
-                let Ok(set) = state.icon_set(path) else {
+            ResolvedIcon::Svg { bytes, .. } => {
+                self.render_svg(state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
+            }
+            ResolvedIcon::Png { bytes, .. } => {
+                self.render_png(state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
+            }
+            ResolvedIcon::Dci(_) | ResolvedIcon::DciBytes { .. } => {
+                // T11：路径 DCI 与字节 DCI（运行时/内嵌）共用同一渲染体，
+                // 仅 IconSet 的获取方式不同（文件缓存 vs 字节伪路径缓存）。
+                let icon_set = match &*icon {
+                    ResolvedIcon::Dci(path) => state.icon_set(path),
+                    ResolvedIcon::DciBytes { key, bytes } => {
+                        state.icon_set_bytes(&PathBuf::from(key), bytes.clone())
+                    }
+                    _ => unreachable!("match 已收窄"),
+                };
+                let Ok(set) = icon_set else {
                     return empty();
                 };
                 let dci_theme = if dark { DciTheme::Dark } else { DciTheme::Light };
@@ -631,93 +716,121 @@ impl RenderOnce for DtkIcon {
                     .object_fit(ObjectFit::Contain)
                     .into_any_element()
             }
-            ResolvedIcon::Svg { bytes, .. } => {
-                // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
-                // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
-                let scheme = self.color.map(|color| {
-                    let rgb = color.to_rgb();
-                    (
-                        DtkColor::rgba(
-                            f64::from(rgb.r),
-                            f64::from(rgb.g),
-                            f64::from(rgb.b),
-                            f64::from(rgb.a),
-                        ),
-                        cx.dtk_palette().highlight(),
-                    )
-                });
-                let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
-                let key = PixmapKey {
-                    name: self.name.clone(),
-                    theme: theme_name.clone(),
-                    size_pref,
-                    requested: target,
-                    raster_size: target,
-                    dark,
-                    binding: match scheme.as_ref() {
-                        Some((text, highlight)) => ColorBinding::Svg {
-                            text: color_bits(text),
-                            highlight: color_bits(highlight),
-                        },
-                        None => ColorBinding::None,
-                    },
-                };
-                let image = state.pixmap(key, || {
-                    crate::render::rasterize_svg(
-                        &bytes,
-                        scheme.as_ref().map(|(text, highlight)| (text, highlight)),
-                        target,
-                    )
-                    .map(|frame| {
-                        Arc::new(RenderImage::new(vec![
-                            crate::render::to_gpui_frame(frame),
-                        ]))
-                    })
-                });
-                match image {
-                    Some(image) => img(image)
-                        .w(self.size)
-                        .h(self.size)
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    None => empty(),
-                }
-            }
-            ResolvedIcon::Png { bytes, .. } => {
-                let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
-                let key = PixmapKey {
-                    name: self.name.clone(),
-                    theme: theme_name.clone(),
-                    size_pref,
-                    requested: target,
-                    raster_size: target,
-                    dark,
-                    binding: ColorBinding::None,
-                };
-                let image = state.pixmap(key, || {
-                    let frame = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
-                        .with_guessed_format()
-                        .map_err(|e| e.to_string())
-                        .and_then(|r| r.decode().map_err(|e| e.to_string()))
-                        .map(|d| {
-                            // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
-                            image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), target, target))
-                        })
-                        .map(|f| crate::render::to_gpui_frame(f))
-                        .ok()?;
-                    Some(Arc::new(RenderImage::new(vec![frame])))
-                });
-                match image {
-                    Some(image) => img(image)
-                        .w(self.size)
-                        .h(self.size)
-                        .object_fit(ObjectFit::Contain)
-                        .into_any_element(),
-                    None => empty(),
-                }
-            }
         }
     }
+
+}
+
+
+impl DtkIcon {
+    /// SVG 渲染（T11 重构：字节来源统一，正文与原分支一致）。
+    fn render_svg(
+        &self,
+        state: &DtkIconState,
+        bytes: Arc<Vec<u8>>,
+        theme_name: &SharedString,
+        size_pref: u32,
+        dark: bool,
+        dpr: f64,
+        cx: &App,
+    ) -> AnyElement {
+
+        // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
+        // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
+        let scheme = self.color.map(|color| {
+            let rgb = color.to_rgb();
+            (
+                DtkColor::rgba(
+                    f64::from(rgb.r),
+                    f64::from(rgb.g),
+                    f64::from(rgb.b),
+                    f64::from(rgb.a),
+                ),
+                cx.dtk_palette().highlight(),
+            )
+        });
+        let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+        let key = PixmapKey {
+            name: self.name.clone(),
+            theme: theme_name.clone(),
+            size_pref,
+            requested: target,
+            raster_size: target,
+            dark,
+            binding: match scheme.as_ref() {
+                Some((text, highlight)) => ColorBinding::Svg {
+                    text: color_bits(text),
+                    highlight: color_bits(highlight),
+                },
+                None => ColorBinding::None,
+            },
+        };
+        let image = state.pixmap(key, || {
+            crate::render::rasterize_svg(
+                &bytes,
+                scheme.as_ref().map(|(text, highlight)| (text, highlight)),
+                target,
+            )
+            .map(|frame| {
+                Arc::new(RenderImage::new(vec![
+                    crate::render::to_gpui_frame(frame),
+                ]))
+            })
+        });
+        match image {
+            Some(image) => img(image)
+                .w(self.size)
+                .h(self.size)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => self.empty_icon(),
+        }
+    }
+    /// PNG 渲染（T11 重构：字节来源统一，正文与原分支一致）。
+    fn render_png(
+        &self,
+        state: &DtkIconState,
+        bytes: Arc<Vec<u8>>,
+        theme_name: &SharedString,
+        size_pref: u32,
+        dark: bool,
+        dpr: f64,
+        cx: &App,
+    ) -> AnyElement {
+
+        let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
+        let key = PixmapKey {
+            name: self.name.clone(),
+            theme: theme_name.clone(),
+            size_pref,
+            requested: target,
+            raster_size: target,
+            dark,
+            binding: ColorBinding::None,
+        };
+        let image = state.pixmap(key, || {
+            let frame = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
+                .with_guessed_format()
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.decode().map_err(|e| e.to_string()))
+                .map(|d| {
+                    // T35：PNG 兜底同样按请求尺寸 CPU 预缩放（同 DCI 路径）
+                    image::Frame::new(crate::render::resize_rgba(&d.to_rgba8(), target, target))
+                })
+                .map(|f| crate::render::to_gpui_frame(f))
+                .ok()?;
+            Some(Arc::new(RenderImage::new(vec![frame])))
+        });
+        match image {
+            Some(image) => img(image)
+                .w(self.size)
+                .h(self.size)
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            None => self.empty_icon(),
+        }
+    }
+
 }
 
 /// 查找链冒烟：真实系统能找到 bloom DCI 与 XDG SVG。
@@ -785,25 +898,23 @@ mod tests {
     }
 
     #[test]
-    fn resolved_icon_covers_dci_then_svg() {
-        // bloom 的 XDG 侧有 search.svg，dsg 侧大概率无同名 .dci —— 验证 SVG 兜底链
+    fn resolution_chain_runtime_bundled_then_system() {
+        // T11 优先级链：运行时注册 > 内嵌 builtin > 系统（默认关）。
+        // "search" 内嵌为 XDG SVG（bloom XDG 侧同名，DCI 缺）。
         let r = ResolvedIcon::resolve("search", "bloom", 16).expect("search 必须可解析");
         assert!(matches!(r, ResolvedIcon::Svg { .. }));
-        // 任意 bloom .dci 命中 DCI 优先
-        let dir = Path::new("/usr/share/dsg/icons/bloom");
-        if let Ok(rd) = std::fs::read_dir(dir) {
-            if let Some(name) = rd
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let n = e.file_name().into_string().ok()?;
-                    n.strip_suffix(".dci").map(str::to_owned)
-                })
-                .next()
-            {
-                let r = ResolvedIcon::resolve(&name, "bloom", 16).unwrap();
-                assert!(matches!(r, ResolvedIcon::Dci(_)));
-            }
-        }
+        // "folder" 内嵌为 DCI 字节（不再走系统路径）。
+        let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
+        assert!(matches!(r, ResolvedIcon::DciBytes { .. }));
+        // 运行时注册覆盖内嵌同名项；注销后内嵌接管。
+        crate::register_icon("folder", IconFormat::Svg, b"<svg/>".to_vec().into()).unwrap();
+        let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
+        assert!(matches!(r, ResolvedIcon::Svg { .. }));
+        crate::unregister_icon("folder");
+        let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
+        assert!(matches!(r, ResolvedIcon::DciBytes { .. }));
+        // 未内嵌 + 系统链默认关 → None（渲染空盒子，warn_once 去重）。
+        assert!(ResolvedIcon::resolve("zz-not-bundled-anywhere", "bloom", 16).is_none());
     }
 
     #[test]

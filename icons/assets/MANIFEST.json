@@ -1,0 +1,287 @@
+{
+  "$comment": "内嵌图标资产清单（T9 审计生成；T10 拷贝字节并经 icons/build.rs 校验）",
+  "license": "GPL-2+",
+  "upstream": "https://github.com/linuxdeepin/deepin-desktop-theme (bloom)",
+  "icons": [
+    {
+      "name": "application-json",
+      "format": "dci",
+      "file": "dci/application-json.dci",
+      "source": "/usr/share/dsg/icons/bloom/application-json.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "493a05b2ee724617bc614848614b9a07e4f138cf838644a029fa4407dcbf165f",
+      "bytes": 151841
+    },
+    {
+      "name": "application-pdf",
+      "format": "dci",
+      "file": "dci/application-pdf.dci",
+      "source": "/usr/share/dsg/icons/bloom/application-pdf.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "44795fa69ff7ee38683f659c552852a921703aaceed1c9b2a2925dc5de47a933",
+      "bytes": 155199
+    },
+    {
+      "name": "application-x-archive",
+      "format": "dci",
+      "file": "dci/application-x-archive.dci",
+      "source": "/usr/share/dsg/icons/bloom/application-x-archive.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "0804576a5272a783468f7eb7cb4c8e96a6036a894d56b0558745ce24a8b8d5a4",
+      "bytes": 136881
+    },
+    {
+      "name": "audio-x-generic",
+      "format": "dci",
+      "file": "dci/audio-x-generic.dci",
+      "source": "/usr/share/dsg/icons/bloom/audio-x-generic.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "d021b16f5a8207616d3bcac2054e13b3126afd7d32b247965f2b4d2af95fa128",
+      "bytes": 187127
+    },
+    {
+      "name": "computer",
+      "format": "dci",
+      "file": "dci/computer.dci",
+      "source": "/usr/share/dsg/icons/bloom/computer.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "2c2dfd1d9d8d7308faa156d58f7bfd0c7824e58804b5e260cda33517e7bf9ab5",
+      "bytes": 113236
+    },
+    {
+      "name": "deepin-music",
+      "format": "dci",
+      "file": "dci/deepin-music.dci",
+      "source": "/usr/share/dsg/icons/bloom/deepin-music.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "8bfd636c4e17726858feeda724b0e7ccda10734f9f8ea8cce1200a9ba5cee115",
+      "bytes": 144353
+    },
+    {
+      "name": "deepin-terminal",
+      "format": "dci",
+      "file": "dci/deepin-terminal.dci",
+      "source": "/usr/share/dsg/icons/bloom/deepin-terminal.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "286b8719fbe5c2a07cf52cb75991e6b649295d2d98cc42e84692e1af934f9ee4",
+      "bytes": 104163
+    },
+    {
+      "name": "dialog-warning",
+      "format": "dci",
+      "file": "dci/dialog-warning.dci",
+      "source": "/usr/share/dsg/icons/bloom/dialog-warning.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "09212e53002d5854bc1d00c9b45c5e46f7dacc36e365baca1756888db0a26d4e",
+      "bytes": 7300
+    },
+    {
+      "name": "folder",
+      "format": "dci",
+      "file": "dci/folder.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "cf4960bd1d97e3c1812445fb970063060b5d3a6a0cbba4ae069216e8f3b7adc2",
+      "bytes": 73184
+    },
+    {
+      "name": "folder-desktop",
+      "format": "dci",
+      "file": "dci/folder-desktop.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-desktop.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "2b6811d0a2a904d5116ea9d57ca8d7eef6f8131945451c14f62b9401c3e8a65e",
+      "bytes": 100684
+    },
+    {
+      "name": "folder-documents",
+      "format": "dci",
+      "file": "dci/folder-documents.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-documents.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "fbf08bb3488f4879e6af272566c9bbdff8383507fd85e2c68648e4bb979e7440",
+      "bytes": 104666
+    },
+    {
+      "name": "folder-downloads",
+      "format": "dci",
+      "file": "dci/folder-downloads.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-downloads.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "108f4f28023fae9b444e5a71617e5bcc41c8b1490e0ff16e40d2de5f7905bda9",
+      "bytes": 115628
+    },
+    {
+      "name": "folder-music",
+      "format": "dci",
+      "file": "dci/folder-music.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-music.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "63be37e9301e183fd210e4ac2292fa61ec2f59bc54c5223ec156d51d84498b91",
+      "bytes": 176978
+    },
+    {
+      "name": "folder-open",
+      "format": "dci",
+      "file": "dci/folder-open.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-open.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "535d0cc87879e73f416e6f23896bae71c9563458235761033fd86938c61054f7",
+      "bytes": 76302
+    },
+    {
+      "name": "folder-pictures",
+      "format": "dci",
+      "file": "dci/folder-pictures.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-pictures.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "ade392d033febaa03e604952895b6adc244a3e44fb1536ea5ec95111a5857eb0",
+      "bytes": 99598
+    },
+    {
+      "name": "folder-recent",
+      "format": "dci",
+      "file": "dci/folder-recent.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-recent.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "d42ada033124bc4bab656714ab4f53b99221d823069496b9ec835e7c49771fda",
+      "bytes": 133585
+    },
+    {
+      "name": "folder-videos",
+      "format": "dci",
+      "file": "dci/folder-videos.dci",
+      "source": "/usr/share/dsg/icons/bloom/folder-videos.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "4f4abb8be273023b3ccc7578801c726dd90fb5b7ff24a23af9089eb95cc7ce3a",
+      "bytes": 103984
+    },
+    {
+      "name": "image-x-generic",
+      "format": "dci",
+      "file": "dci/image-x-generic.dci",
+      "source": "/usr/share/dsg/icons/bloom/image-x-generic.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "ccf6f2620c2cdd636ba47201246f08a3b974859820cb258b8e5eddd75745f473",
+      "bytes": 163131
+    },
+    {
+      "name": "media-eject-symbolic",
+      "format": "svg",
+      "file": "xdg/media-eject-symbolic.svg",
+      "source": "/usr/share/icons/bloom/actions/16/media-eject-symbolic.svg",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "f24e46e17571296f3d48151286f2738f0d3e32ee7fd6335f0a6e825909b23020",
+      "bytes": 936
+    },
+    {
+      "name": "network-workgroup",
+      "format": "dci",
+      "file": "dci/network-workgroup.dci",
+      "source": "/usr/share/dsg/icons/bloom/network-workgroup.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "602540af1aaf8972bb1fbf23fe917b122db34ee21562614e599883b9f5ebc27a",
+      "bytes": 133242
+    },
+    {
+      "name": "preferences-system",
+      "format": "dci",
+      "file": "dci/preferences-system.dci",
+      "source": "/usr/share/dsg/icons/bloom/preferences-system.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "c206904711b4b4f406e5cd4d389217bad06dc6147aa603e65c93921d312def24",
+      "bytes": 266348
+    },
+    {
+      "name": "search",
+      "format": "svg",
+      "file": "xdg/search.svg",
+      "source": "/usr/share/icons/bloom/actions/16/search.svg",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "1c98ea11bd1c8a226aec5ea2aa9df8a041667f122ae3cbe243587ce4f571bb7f",
+      "bytes": 944
+    },
+    {
+      "name": "text-plain",
+      "format": "dci",
+      "file": "dci/text-plain.dci",
+      "source": "/usr/share/dsg/icons/bloom/text-plain.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "da791b410f9410c25b458dbf2300b4d206bd3f70598ed7437a083c7dd8dcd982",
+      "bytes": 39769
+    },
+    {
+      "name": "user-trash",
+      "format": "dci",
+      "file": "dci/user-trash.dci",
+      "source": "/usr/share/dsg/icons/bloom/user-trash.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "d9e478668f5f84cd1e799e1670882bd7e37256f30e4402e8e533185808e12667",
+      "bytes": 197250
+    },
+    {
+      "name": "video-x-generic",
+      "format": "dci",
+      "file": "dci/video-x-generic.dci",
+      "source": "/usr/share/dsg/icons/bloom/video-x-generic.dci",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "eb11101a7ea0fb5656ffa9b3185a77775056da37abd95ca1048ad8e0201c806f",
+      "bytes": 175673
+    },
+    {
+      "name": "view-hidden",
+      "format": "svg",
+      "file": "xdg/view-hidden.svg",
+      "source": "/usr/share/icons/bloom/actions/24/view-hidden.svg",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "325f56194f7f61b7cb0044bd33559ab6fc0bb2c37c26b0857c83f76c089a2c7d",
+      "bytes": 2004
+    },
+    {
+      "name": "view-list-icons",
+      "format": "svg",
+      "file": "xdg/view-list-icons.svg",
+      "source": "/usr/share/icons/bloom/actions/16/view-list-icons.svg",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "1d488e54d36d6fd6002e298391df13fd894e0fd14969b8ee6c1b2dcc9c4a0b22",
+      "bytes": 778
+    },
+    {
+      "name": "visibility",
+      "format": "svg",
+      "file": "xdg/visibility.svg",
+      "source": "/usr/share/icons/bloom/actions/24/visibility.svg",
+      "license": "GPL-2+",
+      "upstream": "deepin-desktop-theme (bloom)",
+      "sha256": "325f56194f7f61b7cb0044bd33559ab6fc0bb2c37c26b0857c83f76c089a2c7d",
+      "bytes": 2004
+    }
+  ]
+}
