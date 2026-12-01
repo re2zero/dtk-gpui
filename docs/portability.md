@@ -1,0 +1,65 @@
+# 可移植性指南（T24 / M6 收口）
+
+dtk-gpui 的目标是**在 Linux / macOS / Windows 上构建、运行和定制**的
+DTK 风格组件库。本页是使用与移植的总入口；细节见文末分册。
+
+## 1. 快速开始（三平台）
+
+```bash
+cargo check --workspace --all-targets   # 全目标编译
+cargo test --workspace                  # 纯逻辑单测（无窗口依赖）
+cargo run -p gallery                    # 组件画廊（验收基准应用）
+cargo run -p gallery -- --smoke         # 无头冒烟：窗口渲染数秒后 exit 0
+```
+
+- Linux：X11（gpui-kit default `x11`）与 Wayland（默认启用）均支持；
+  Linux 专属能力（顶窗 Motif hints/系统圆角、系统图标链、XDG 目录）
+  由 `cfg(target_os = "linux")` 门控，见 [platform-matrix.md](platform-matrix.md)。
+- macOS / Windows：上游 gpui-pre 0.3.14 原生后端（Metal / DirectX）；
+  CI 三平台矩阵见 [.github/workflows/ci.yml](../.github/workflows/ci.yml)。
+
+## 2. 定制入口（库不绑定平台资产）
+
+| 定制点 | API | 默认 |
+|---|---|---|
+| 字体 | `DtkTheme::set_font(cx, FontConfig { family, size, weight, line_height, cjk_fallback, .. })` | 系统字体（`.SystemUIFont`）+ CJK 回退链 |
+| 图标 | `icons::register_icon(name, format, bytes)` / `set_system_icons(bool)` | 内嵌 28 图标子集（bloom，GPL-2+，见 [icon-assets.md](icon-assets.md)） |
+| 语言 | `widgets::i18n::set_locale("zh-CN")`；目录 `widgets/locales/*.yml` | en fallback；gallery 默认 zh-CN 基线 |
+| 尺寸模式 | `DtkTheme::set_size_mode(cx, SizeMode::Compact/Normal)` | `D_DTK_SIZEMODE` 环境变量 |
+| 亮暗 | `DtkTheme::set_color_type(cx, ColorType::Dark)` | 浅色；gallery `--dark/--system` |
+| 缩放 | 唯一真值 `window.scale_factor()`；见 [hidpi.md](hidpi.md) | — |
+
+旧 API（`TAB_FONT_FAMILY`、`INPUT_DIALOG_OK_TEXT`、`APP_FONT_LINE_HEIGHT`…）
+`#[deprecated]` 保留一个里程碑后删除——渐进迁移策略见 design.md。
+
+## 3. 门禁体系
+
+| 命令 | 覆盖 | 适用 |
+|---|---|---|
+| `bash scripts/gate-all.sh` | 汇总以下全部 + 全量测试 + release 构建 | M6 / 发版前 |
+| `bash scripts/gate-platform.sh` | 平台依赖 cfg 泄漏 / `$HOME` 直读 / 矩阵文档 | M1 |
+| `bash scripts/gate-icons.sh` | manifest sha / 引用全覆盖 / 空环境 / 4MiB 预算 | M3 |
+| `bash scripts/gate-i18n.sh` | 键集一致 / 值非空 / 接线 / zh 基线 | M5 |
+| `bash scripts/gate-perf.sh` | env 缩放泄漏 / 5 项性能绊线 / 空闲 CPU <8% | M4 |
+| 三平台 CI | 编译 + 单测 + release（macOS/Windows 不建窗） | 每次推送 |
+
+发布前人工项：Linux 逐像素基准（oracle 管线，`DTK_FIDELITY_FONT` 显式字体）+
+macOS/Windows 冒烟清单（窗口/字体/CJK/图标/FileDialog/HiDPI 125–200%/语言切换）。
+
+## 4. 已知平台差异（不承诺逐像素一致）
+
+- 字体渲染栈三异（fontconfig/CoreText/DirectWrite）：视觉以 DTK 风格一致
+  为目标；跨平台像素级一致只在 Linux + 显式字体环境下成立。
+- 顶窗圆角/阴影：Linux 走 deepin-kwin 合成器 + Motif hints + `_DEEPIN_*`
+  属性；mac/win 用原生圆角窗口；客户端 AA 圆角全平台兜底。
+- 系统图标链与 XDG user-dirs 是 Linux 增强；其他平台内嵌集合 +
+  known folders。
+- Windows 打包需自带 manifest（gpui-fast `windows-manifest-provided-by-host`）。
+
+## 5. 分册索引
+
+- 平台矩阵与依赖盘点：[platform-matrix.md](platform-matrix.md)
+- 字体/CJK 回退/字重标定：[fonts.md](fonts.md)
+- 图标资产审计与许可证：[icon-assets.md](icon-assets.md)
+- HiDPI 语义与冒烟清单：[hidpi.md](hidpi.md)
+- 变更包（proposal/design/tasks）：`.relay/spec/cross-platform/`

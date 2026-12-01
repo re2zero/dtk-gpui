@@ -25,12 +25,16 @@
 | M8 | 视图与导航 1:1 校准（ListView/ScrollBar/Tree/TabBar/ImageViewer/RubberBand） | ✅ |
 | M9 | 浮层反馈与对话框 1:1 校准（ToolTip/Dialog/Message/Drawer/Effects/Menu/Window/Widget/FileDialog） | ✅ |
 | M10 | 图标/模式复核与全量收尾（Icons/SizeMode/LCDNumber + 全量回归 + 深色 + 文档） | ✅ |
+| M11 | 跨平台可移植性（24 任务：目录抽象/三平台 CI/系统字体/i18n/内嵌图标/HiDPI dpr/六项门禁，见 `docs/portability.md`） | ✅ |
 
 - Qt `collections` 16 页：**已全部复刻并通过对照**（M10 收尾：T58 Icons、T59 SizeMode、
   T60 LCDNumber 逐像素复核后，`tools/oracle.sh --all` 报告 16 通过 / 0 占位 / 0 缺失）。
 - gallery 另有 **9 个补充页**（Icons/Tree/TabBar/Message/Drawer/Effects/Edits/FileDialog/SizeMode），
   每页均有对应 Qt 探针/实机截图真值校准（详见 `tools/regression-pages.tsv`）。
-- 测试：`cargo test --workspace` **347 全绿**（widgets 281 / icons 25 / theme 20 / gallery 21）。
+- 测试：`cargo test --workspace` **384 全绿**；
+  本地门禁 `bash scripts/gate-all.sh` 一键全收口（platform/icons/i18n/perf 四专项 + 全量测试 + release）。
+- 跨平台：三平台 CI 矩阵（`.github/workflows/ci.yml`）+ 内嵌图标包（28 项 bloom GPL-2+）+
+  系统字体默认 + en/zh-CN 双语；可移植性总入口见 `docs/portability.md`。
 
 ## 目录结构
 
