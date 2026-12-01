@@ -38,6 +38,37 @@ jobs:
       - name: cargo check --workspace --all-targets
         run: cargo check --workspace --all-targets
       - name: cargo test --workspace
-        run: cargo test --workspace
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          # 失败时把尾部输出写进 Step Summary（run 页公开可读，免登录诊断）。
+          if [ "$code" -ne 0 ]; then
+            { echo "### cargo test 失败（exit $code）"
+              echo '```'
+              grep -E "panicked at|FAILED|^failures:|^test [a-z_:]+ \.\.\. FAILED|error\[|^error" test.log | head -80
+              echo '```'
+              echo '<details><summary>日志尾部 120 行</summary>'
+              echo
+              echo '```'
+              tail -120 test.log
+              echo '```'
+              echo '</details>'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
       - name: cargo build --workspace --release
-        run: cargo build --workspace --release
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --workspace --release 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            { echo '### release build 失败'
+              echo '```'
+              tail -80 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"

@@ -385,7 +385,9 @@ mod tests {
     /// 系统里任意一个 bloom .dci（dci-icon-theme 打包产物）
     /// 无 bloom 的机器跳过（同 lookup::skip_without_system_bloom）。
     fn skip_without_system_bloom() -> bool {
-        let ok = std::path::Path::new("/usr/share/dsg/icons/bloom").is_dir();
+        let ok = std::fs::read_dir("/usr/share/dsg/icons/bloom")
+            .map(|mut rd| rd.any(|e| e.ok().is_some_and(|e| e.path().extension().map(|x| x == "dci").unwrap_or(false))))
+            .unwrap_or(false);
         if !ok {
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
         }

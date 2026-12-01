@@ -493,8 +493,16 @@ mod tests {
     /// 图标测试：跨平台一致性由内嵌包测试（bundled_manifest 等）覆盖，
     /// deepin 开发机不受影响仍全量跑。返回 true = 应跳过。
     fn skip_without_system_bloom() -> bool {
-        let ok = std::path::Path::new("/usr/share/dsg/icons/bloom").is_dir()
-            || std::path::Path::new("/usr/share/icons/bloom").is_dir();
+        fn has_dci(p: &std::path::Path) -> bool {
+            // 目录存在且含 .dci（空目录/半安装状态同样按未安装处理）
+            std::fs::read_dir(p)
+                .map(|mut rd| rd.any(|e| e.ok().is_some_and(|e| e.path().extension().map(|x| x == "dci").unwrap_or(false))))
+                .unwrap_or(false)
+        }
+        let ok = has_dci(std::path::Path::new("/usr/share/dsg/icons/bloom"))
+            || std::fs::read_dir("/usr/share/icons/bloom")
+                .map(|mut rd| rd.count() > 0)
+                .unwrap_or(false);
         if !ok {
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
         }
@@ -597,6 +605,7 @@ mod tests {
     #[test]
     fn rasterize_real_xdg_svg() {
         if !std::path::Path::new("/usr/share/icons/bloom/actions/16/search.svg").is_file() {
+            // is_file 判定对真实缺失/半安装都成立，保持不变
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
             return;
         }

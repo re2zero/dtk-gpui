@@ -843,8 +843,16 @@ mod tests {
     /// 图标测试：跨平台一致性由内嵌包测试（bundled_manifest 等）覆盖，
     /// deepin 开发机不受影响仍全量跑。返回 true = 应跳过。
     fn skip_without_system_bloom() -> bool {
-        let ok = Path::new("/usr/share/dsg/icons/bloom").is_dir()
-            || Path::new("/usr/share/icons/bloom").is_dir();
+        fn has_dci(p: &Path) -> bool {
+            // 目录存在且含 .dci（空目录/半安装状态同样按未安装处理）
+            std::fs::read_dir(p)
+                .map(|mut rd| rd.any(|e| e.ok().is_some_and(|e| e.path().extension().map(|x| x == "dci").unwrap_or(false))))
+                .unwrap_or(false)
+        }
+        let ok = has_dci(Path::new("/usr/share/dsg/icons/bloom"))
+            || std::fs::read_dir("/usr/share/icons/bloom")
+                .map(|mut rd| rd.count() > 0)
+                .unwrap_or(false);
         if !ok {
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
         }
