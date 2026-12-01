@@ -39,13 +39,17 @@ pub(crate) fn build_filedialog_page(g: &Gallery, p: &theme::Palette) -> gpui_kit
                         return;
                     };
                     g.fd_sidebar = index;
-                    let path = key.resolve_path(&g.fd_home);
-                    if path.exists() {
-                        g.fd_navigate(path, true, cx);
-                    } else {
-                        g.fd_status =
-                            SharedString::from(format!("目录不存在：{}", path.display()));
-                        cx.notify();
+                    match key.resolve_path(&g.fd_home) {
+                        Some(path) if path.exists() => g.fd_navigate(path, true, cx),
+                        Some(path) => {
+                            g.fd_status =
+                                SharedString::from(format!("目录不存在：{}", path.display()));
+                            cx.notify();
+                        }
+                        None => {
+                            // 平台不可用条目（如非 Linux 的回收站）不导航。
+                            cx.notify();
+                        }
                     }
                 });
             }

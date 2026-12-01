@@ -279,9 +279,8 @@ impl Gallery {
         cx.observe(&ipv4_state, |_, _, cx| cx.notify()).detach();
         // 文件对话框（T27）：真实家目录（跳过隐藏项）+ 返回/前进历史；
         // 文件名输入预填 deepin_V20.jpg（与 collections 截图一致，便于对照清除钮）。
-        let fd_home = std::env::var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("/"));
+        // T2：家目录走跨平台抽象，不再直接读 $HOME。
+        let fd_home = widgets::platform_paths::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let fd_entries = scan_directory(&fd_home, false).unwrap_or_default();
         let fd_status = SharedString::from(format!(
             "{} · {} 项（单击选中 / 双击文件夹进入 / 双击文件选择）",
@@ -455,7 +454,7 @@ impl Gallery {
                 self.fd_sidebar = FileSidebarKey::ALL
                     .iter()
                     .filter(|k| **k != FileSidebarKey::Recent)
-                    .find(|k| k.resolve_path(&self.fd_home) == path)
+                    .find(|k| k.resolve_path(&self.fd_home).as_deref() == Some(path.as_path()))
                     .map(|k| k.index())
                     .unwrap_or(usize::MAX);
                 self.fd_status = SharedString::from(format!(

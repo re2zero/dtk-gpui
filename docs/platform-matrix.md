@@ -1,0 +1,73 @@
+# 平台特性与依赖矩阵（T1 spike）
+
+> 基线：gpui-kit 0.11.0 / gpui-pre 0.3.14（zed@f126950 快照），2026-12-02 盘点。
+> 结论先行：四个 crate 均可在 Linux / macOS / Windows 编译；平台特定代码已用
+> `cfg(target_os)` 门控；跨平台风险集中在「运行时探测路径」而非编译。
+
+## 1. 渲染与平台后端（上游 gpui-kit → gpui-pre）
+
+| 平台 | 后端 crate | 窗口系统 | 字体栈 | shader |
+|---|---|---|---|---|
+| Linux / FreeBSD | `gpui-pre-linux` | wayland（gpui-kit 默认启用）+ x11（gpui-kit default feature `x11`，可关） | font-kit + fontconfig | runtime_shaders |
+| macOS | `gpui-pre-macos` | AppKit | font-kit（CoreText） | Metal |
+| Windows | `gpui-pre-windows` | Win32 | DirectWrite | DirectX |
+| iOS / Android / WASM | 上游有 target，不在本计划范围 | — | — | — |
+
+- gpui-kit feature：`default = ["component", "assets", "x11"]`；`x11` 可通过
+  `default-features = false` 关闭（Wayland-only 场景），本项目暂用默认。
+- `gpui-fast`（Windows）带 `windows-manifest-provided-by-host`：宿主二进制需自带
+  manifest（DPI awareness 等），gallery 打 Windows 包时要注意（T22 检查项）。
+- `test-support` feature 存在，CI 只跑编译 + 不需要窗口的单测（设计已定：CI 不承诺
+  macOS/Windows 可建窗）。
+
+## 2. 本仓库 crate 依赖可移植性
+
+| crate | 依赖 | 可移植性 | 备注 |
+|---|---|---|---|
+| `dtk-gpui`（facade） | gpui-kit, icons, theme, widgets | ✅ 纯 Rust | |
+| `theme` | gpui-kit, serde_json | ✅ 纯 Rust | 调色板/尺寸纯计算 |
+| `icons` | gpui-kit, image, usvg, resvg | ✅ 纯 Rust | usvg/resvg 无系统库依赖；`lookup.rs` 的 XDG/DSG 系统图标链是 Linux 运行时增强（T11 会加开关） |
+| `widgets` | gpui-kit, log, serde_json, image, icons, theme | ✅ + Linux 门控 | `x11rb`/`raw-window-handle` 仅 `cfg(target_os = "linux")` |
+| `gallery` | gpui-kit, image, icons, theme, widgets | ✅ 纯 Rust | 运行时探测有优雅回退（见 §3） |
+
+## 3. 平台特定代码点清单（cfg 门控 / 运行时回退）
+
+| 位置 | 机制 | 其他平台行为 |
+|---|---|---|
+| `widgets/src/window_shape.rs` | 模块级 `#[cfg(target_os = "linux")]`（X11 Motif hints + `_DEEPIN_*` 属性、系统圆角监听） | 模块整体不编译 |
+| `widgets/src/window.rs::live_window_radius` | cfg 分支 | 非 Linux 用常量 `WINDOW_RADIUS`（12） |
+| `widgets/src/lib.rs` | `pub mod window_shape` 仅 Linux | |
+| `gallery/src/system_theme.rs` | 运行时探测 DDE（dde-dconfig/gsettings）→ freedesktop → `GTK_THEME` | 命令不存在时 `Command::output()` 报错 → 回退浅色；mac/win 可走各自 API（后续增强，不阻塞） |
+| `gallery/src/assets.rs::ui_scale` | 读 `GPUI_X11_SCALE_FACTOR` | T14 移除，改 `window.scale_factor()` 唯一真值 |
+| `gallery/src/shell.rs` | `DTK_T35_WEIGHT` 调试覆盖 | 仅调试用，无平台依赖 |
+| `theme/src/state.rs` | `D_DTK_SIZEMODE` 环境变量覆盖 | 跨平台无害 |
+| `icons/src/lookup.rs` | `XDG_DATA_HOME`/`HOME`/`DSG_DATA_DIRS` 系统图标链 | Linux 专用；T11 加 `set_system_icons` 开关，默认关 |
+| `gallery/src/app.rs` | `HOME` 作 FileDialog 初始目录 | T2 改平台目录抽象 |
+
+## 4. 已知平台差异（不承诺逐像素一致）
+
+- 字体渲染：font-kit/fontconfig vs CoreText vs DirectWrite；系统字体默认后
+  视觉以 DTK 风格一致为目标（M2 决策）。
+- 顶窗圆角/阴影：Linux 依赖 deepin-kwin 合成器 + Motif hints；mac/win 有原生
+  圆角窗口机制，`WindowFrame` 的客户端 AA 圆角在三大平台均生效。
+- XShape 式整窗裁切是 X11 特有机制；Wayland/mac/win 依赖合成器/原生 API，
+  客户端 AA 圆角兜底。
+
+## 5. 验收与 CI 含义
+
+- 本地验收（Linux）：`cargo check --workspace --all-targets && cargo metadata
+  --format-version 1 >/dev/null`。
+- CI 硬门禁（T3）：三平台 `cargo check --workspace --all-targets` + `cargo test
+  --workspace`；macOS/Windows 不跑需要 X11/窗口的集成用例。
+- 交叉编译冒烟（可选增强）：`cargo check --target x86_64-pc-windows-gnu` 需要
+  mingw 工具链，CI 上直接用原生 runner，不本地交叉。
+
+## 6. 风险与后续任务映射
+
+| 风险 | 消解任务 |
+|---|---|
+| `$HOME` 直接读取（gallery app.rs、icons lookup.rs） | T2 目录抽象 / T11 图标开关 |
+| `GPUI_X11_SCALE_FACTOR` 作为缩放源 | T14 dpr 唯一真值 |
+| 硬编码 Noto 字体族在无该字体的系统显示退化 | T5–T7 FontConfig/系统字体 |
+| 文案只有中文硬编码 | T18–T20 i18n |
+| Windows manifest 由宿主提供 | T22 gallery 打包冒烟 |

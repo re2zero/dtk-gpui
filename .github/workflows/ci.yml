@@ -1,0 +1,36 @@
+# 跨平台 CI 矩阵（T3）。
+#
+# 门禁定位（见 .relay/spec/cross-platform/design.md）：
+# - 硬门禁 = 三平台 `cargo check --workspace --all-targets` + `cargo test --workspace`；
+# - 本仓库单测为纯逻辑（不建窗口、不连窗口系统），无显示环境可直接跑；
+# - macOS/Windows 的运行冒烟（窗口/字体/HiDPI/语言切换）是发布前人工门禁，不在 CI。
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-and-test:
+    name: ${{ matrix.os }} · check + test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 关闭 autocrlf（Windows 保持 LF，避免行尾差异进测试基线）
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets
+      - name: cargo test --workspace
+        run: cargo test --workspace
+      - name: cargo build --workspace --release
+        run: cargo build --workspace --release

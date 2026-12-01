@@ -655,6 +655,17 @@ impl FileSidebarKey {
         Self::ALL.get(index).copied()
     }
 
+    /// 当前平台该条目是否可用（不可用项在 UI 中隐藏）。
+    ///
+    /// 回收站只在 Linux 有可路径化约定（XDG Trash）；Windows 回收站 /
+    /// macOS 废纸篓不是普通目录，返回 `false`。其余条目全平台可用。
+    pub fn is_available(self) -> bool {
+        match self {
+            Self::Trash => cfg!(target_os = "linux"),
+            _ => true,
+        }
+    }
+
     /// 示意路径（家目录下的子目录；SnapDrop/计算机 特殊处理）。
     ///
     /// 最近访问 = 家目录（无最近记录数据源）；计算机 = `/`；
@@ -681,7 +692,13 @@ impl FileSidebarKey {
 
     /// 实际可达路径：优先 XDG user-dirs 配置（`~/.config/user-dirs.dirs`，
     /// 中文桌面/文档等），其次家目录下的英文名，最后返回 [`Self::default_path`]。
-    pub fn resolve_path(self, home: &Path) -> PathBuf {
+    ///
+    /// 返回 `None` 表示条目在当前平台不可用（见 [`Self::is_available`]），
+    /// 调用方按「不可用」处理（侧栏隐藏/初始目录回退）。
+    pub fn resolve_path(self, home: &Path) -> Option<PathBuf> {
+        if !self.is_available() {
+            return None;
+        }
         let xdg_key = match self {
             Self::Desktop => Some("DESKTOP"),
             Self::Documents => Some("DOCUMENTS"),
@@ -694,13 +711,13 @@ impl FileSidebarKey {
         if let Some(key) = xdg_key {
             if let Some(path) = xdg_user_dir(home, key) {
                 if path.exists() {
-                    return path;
+                    return Some(path);
                 }
             }
         }
         let primary = self.default_path(home);
         if primary.exists() {
-            return primary;
+            return Some(primary);
         }
         // 无 user-dirs 配置时的中文目录回退（deepin 中文桌面常用）。
         let localized = match self {
@@ -715,10 +732,10 @@ impl FileSidebarKey {
         if let Some(name) = localized {
             let path = home.join(name);
             if path.exists() {
-                return path;
+                return Some(path);
             }
         }
-        primary
+        Some(primary)
     }
 }
 
@@ -1980,7 +1997,13 @@ impl RenderOnce for FileDialog {
             );
 
         // ---- 2) 侧栏
-        let items = FileSidebarKey::ALL.iter().enumerate().flat_map(|(index, key)| {
+        // 平台不可用条目（is_available=false）不渲染；enumerate 在过滤前做，
+        // 保持 index ↔ ALL 下标稳定（命中测试/回调按下标回查）。
+        let items = FileSidebarKey::ALL
+            .iter()
+            .enumerate()
+            .filter(|(_, key)| key.is_available())
+            .flat_map(|(index, key)| {
             let is_sel = index == self.sidebar_index;
             let divider = key.separator_after().then(|| {
                 div()
@@ -2831,14 +2854,25 @@ mod tests {
         assert_eq!(xdg_user_dir(&root, "DESKTOP"), Some(root.join("桌面")));
         assert_eq!(xdg_user_dir(&root, "DOWNLOAD"), Some(root.join("下载")));
         assert_eq!(xdg_user_dir(&root, "MUSIC"), None);
-        assert_eq!(FileSidebarKey::Desktop.resolve_path(&root), root.join("桌面"));
+        assert_eq!(
+            FileSidebarKey::Desktop.resolve_path(&root),
+            Some(root.join("桌面"))
+        );
         // 不存在的目录回退英文名（即使不存在也返回 primary）。
         assert_eq!(
             FileSidebarKey::Music.resolve_path(&root),
-            root.join("Music")
+            Some(root.join("Music"))
         );
-        assert_eq!(FileSidebarKey::Home.resolve_path(&root), root);
-        assert_eq!(FileSidebarKey::Computer.resolve_path(&root), PathBuf::from("/"));
+        assert_eq!(FileSidebarKey::Home.resolve_path(&root), Some(root.clone()));
+        assert_eq!(
+            FileSidebarKey::Computer.resolve_path(&root),
+            Some(PathBuf::from("/"))
+        );
+        // 回收站：Linux 可解析，其他平台按不可用返回 None。
+        assert_eq!(
+            FileSidebarKey::Trash.resolve_path(&root).is_some(),
+            cfg!(target_os = "linux")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

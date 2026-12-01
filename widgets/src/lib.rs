@@ -17,6 +17,7 @@ pub mod floating;
 pub mod imageviewer;
 pub mod inputs;
 pub mod listview;
+pub mod platform_paths;
 pub mod progress;
 pub mod scrollbar;
 pub mod selectors;
