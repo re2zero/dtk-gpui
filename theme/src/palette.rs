@@ -301,11 +301,19 @@ fn runtime_accent(dark: bool) -> Option<DtkColor> {
 
 /// `DGuiApplicationHelper::standardPalette(type)` + 运行时 accent 覆盖。
 pub fn standard_palette(color_type: ColorType) -> Palette {
+    standard_palette_with_accent(color_type, None)
+}
+
+/// 同 [`standard_palette`]，但 `accent`（Some = 应用注入的高亮色）优先于运行时
+/// accent（env/默认值）。应用层经 `DtkTheme::set_accent` 注入宿主自己的
+/// accent 语义（如宿主配置里用户选中的高亮色）；`None` 回到平台真值。
+/// 覆盖同样发生在 Disabled/Inactive 派生之前（Qt 同序）。
+pub fn standard_palette_with_accent(color_type: ColorType, accent: Option<DtkColor>) -> Palette {
     let dark = matches!(color_type, ColorType::Dark);
     let mut normal = if dark { dark_qpalette() } else { light_qpalette() };
     let ext = if dark { dark_dpalette() } else { light_dpalette() };
     // accent 覆盖要在 Disabled/Inactive 派生之前（Qt 同序：运行时调色板整体派生）
-    if let Some(a) = runtime_accent(dark) {
+    if let Some(a) = accent.or_else(|| runtime_accent(dark)) {
         normal[Role::Highlight as usize] = a;
     }
     let (disabled, inactive) = derive(&normal, dark);
@@ -356,6 +364,23 @@ mod tests {
         assert_eq!(p.item_background().to_hex(), "#FFFFFF0C");
         assert_eq!(p.placeholder_text().to_hex(), "#C0C6D466");
         assert_eq!(p.frame_shadow_border().to_hex(), "#000000CC");
+    }
+
+    #[test]
+    fn app_accent_overrides_runtime_accent() {
+        let red = DtkColor::from_hex("#FF0000").unwrap();
+        let p = standard_palette_with_accent(ColorType::Light, Some(red));
+        assert_eq!(p.highlight(), red);
+        // Disabled/Inactive 从覆盖后的 Highlight 派生（Qt 同序），不落在表值上。
+        assert_ne!(p.q(ColorGroup::Disabled, Role::Highlight), red);
+        // None 回到平台真值（与不带覆盖的 standard_palette 一致）。
+        assert_eq!(
+            standard_palette(ColorType::Light).highlight(),
+            standard_palette_with_accent(ColorType::Light, None).highlight()
+        );
+        // dark 同样接受覆盖（平台 dark 无运行时 accent，本从表值）。
+        let dark = standard_palette_with_accent(ColorType::Dark, Some(red));
+        assert_eq!(dark.highlight(), red);
     }
 
     #[test]

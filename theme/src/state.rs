@@ -6,9 +6,9 @@
 
 use gpui_kit::{App, Global};
 
-use crate::color::ColorType;
+use crate::color::{ColorType, DtkColor};
 use crate::font::{FontConfig, TextMetrics};
-use crate::palette::{standard_palette, Palette};
+use crate::palette::{standard_palette, standard_palette_with_accent, Palette};
 use crate::theme_json;
 
 /// 尺寸模式（`DGuiApplicationHelper::SizeMode`）。
@@ -59,6 +59,8 @@ pub struct DtkTheme {
     color_type: ColorType,
     size_mode: SizeMode,
     palette: Palette,
+    /// 应用级 accent 覆盖（宿主注入的高亮色）；`None` = 平台真值（env/默认）。
+    accent: Option<DtkColor>,
     /// 应用级字体配置（T5）：默认系统字体，不绑定具体族名。
     font: FontConfig,
     /// 文本度量（T5）：remeasure 实测，无 TextSystem 时回退 24。
@@ -83,6 +85,7 @@ impl DtkTheme {
             color_type: t,
             size_mode,
             palette: standard_palette(t),
+            accent: None,
             font: FontConfig::system(),
             metrics: TextMetrics::fallback(),
         });
@@ -103,15 +106,33 @@ impl DtkTheme {
     }
 
     /// `setPaletteType`：切换亮暗并重建调色板 + 应用 gpui-kit 主题。
+    /// 重建保留已注入的应用级 accent（[`Self::set_accent`]）。
     pub fn set_color_type(cx: &mut App, color_type: ColorType) {
         let t = color_type.max_light();
         let size_mode = {
             let g = cx.global_mut::<Self>();
             g.color_type = t;
-            g.palette = standard_palette(t);
+            g.palette = standard_palette_with_accent(t, g.accent);
             g.size_mode
         };
         theme_json::apply(cx, t, size_mode);
+    }
+
+    /// 应用级 accent 注入（宿主的 accent 语义；`None` 回到平台真值）。
+    /// 重建调色板并重新应用 gpui-kit 主题，primary/ring 等派生键跟随新高亮色。
+    pub fn set_accent(cx: &mut App, accent: Option<DtkColor>) {
+        let (t, size_mode) = {
+            let g = cx.global_mut::<Self>();
+            g.accent = accent;
+            g.palette = standard_palette_with_accent(g.color_type, accent);
+            (g.color_type, g.size_mode)
+        };
+        theme_json::apply(cx, t, size_mode);
+    }
+
+    /// 当前 accent 覆盖（`None` = 平台真值）。
+    pub fn accent(&self) -> Option<DtkColor> {
+        self.accent
     }
 
     /// 切换尺寸模式并**重新应用主题 JSON**（圆角 token 由 8 → 6）。
