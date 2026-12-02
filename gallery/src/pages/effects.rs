@@ -178,6 +178,192 @@ pub(crate) fn build_effects_page(
         }
     });
 
+    // ---- M13 动效语义：presence / collapse / animated_number / selection_indicator
+    let motion_present = g.motion_present;
+    let motion_expanded = g.motion_expanded;
+    let motion_value = g.motion_value;
+    let motion_selected = g.motion_selected.min(2);
+
+    let presence_card = div()
+        .w(px(180.))
+        .h(px(72.))
+        .rounded(px(8.))
+        .bg(p.highlight().to_hsla())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(14.))
+        .text_color(p.highlighted_text().to_hsla())
+        .child("在场内容");
+    let presence_demo = div().w(px(180.)).h(px(72.)).child(widgets::Presence::new(
+        "effects-presence",
+        motion_present,
+        presence_card,
+    ));
+    let presence_toggle =
+        PushButton::new("motion-presence-toggle", if motion_present { "隐藏" } else { "显示" })
+            .on_click({
+                let h = g.handle.clone();
+                move |_, _, cx| {
+                    let _ = h.update(cx, |g, cx| {
+                        g.motion_present = !g.motion_present;
+                        cx.notify();
+                    });
+                }
+            });
+
+    let collapse_content = div()
+        .w(px(220.))
+        .h(px(64.))
+        .rounded(px(8.))
+        .bg(p.obvious_background().to_hsla())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.))
+        .text_color(p.text().to_hsla())
+        .child("可展开内容（64px）");
+    let collapse_demo = div().w(px(220.)).child(widgets::Collapse::new(
+        "effects-collapse",
+        motion_expanded,
+        64.0,
+        collapse_content,
+    ));
+    let collapse_toggle =
+        PushButton::new("motion-collapse-toggle", if motion_expanded { "收起" } else { "展开" })
+            .on_click({
+                let h = g.handle.clone();
+                move |_, _, cx| {
+                    let _ = h.update(cx, |g, cx| {
+                        g.motion_expanded = !g.motion_expanded;
+                        cx.notify();
+                    });
+                }
+            });
+
+    let number_bg = p.obvious_background().to_hsla();
+    let number_fg = p.highlight().to_hsla();
+    let number_text = p.text().to_hsla();
+    let number_demo =
+        widgets::AnimatedNumber::new("effects-number", motion_value as f32).render_with(
+            move |value| {
+                let ratio = (value / 100.0).clamp(0.0, 1.0);
+                div()
+                    .w(px(200.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w(px(140.))
+                            .h(px(8.))
+                            .rounded_full()
+                            .bg(number_bg)
+                            .child(div().h_full().w(px(140.0 * ratio)).rounded_full().bg(number_fg)),
+                    )
+                    .child(
+                        div()
+                            .w(px(48.))
+                            .text_size(px(13.))
+                            .text_color(number_text)
+                            .child(format!("{value:.0}%")),
+                    )
+                    .into_any_element()
+            },
+        );
+    let number_plus = PushButton::new("motion-number-plus", "+10").on_click({
+        let h = g.handle.clone();
+        move |_, _, cx| {
+            let _ = h.update(cx, |g, cx| {
+                g.motion_value = (g.motion_value + 10).min(100);
+                cx.notify();
+            });
+        }
+    });
+    let number_minus = PushButton::new("motion-number-minus", "-10").on_click({
+        let h = g.handle.clone();
+        move |_, _, cx| {
+            let _ = h.update(cx, |g, cx| {
+                g.motion_value = (g.motion_value - 10).max(0);
+                cx.notify();
+            });
+        }
+    });
+
+    const SEG_W: f32 = 72.0;
+    const SEG_GAP: f32 = 4.0;
+    let seg_text = p.text().to_hsla();
+    let seg_text_sel = p.highlighted_text().to_hsla();
+    let segments = (0..3).map(move |i| {
+        let h = g.handle.clone();
+        let selected = motion_selected == i;
+        div()
+            .id(("motion-segment", i))
+            .absolute()
+            .left(px(i as f32 * (SEG_W + SEG_GAP)))
+            .top(px(2.))
+            .w(px(SEG_W))
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .text_size(px(13.))
+            .text_color(if selected { seg_text_sel } else { seg_text })
+            .child(format!("选项 {}", i + 1))
+            .on_click(move |_, _, cx| {
+                let _ = h.update(cx, |g, cx| {
+                    g.motion_selected = i;
+                    cx.notify();
+                });
+            })
+    });
+    let indicator_demo = div()
+        .relative()
+        .w(px(3.0 * SEG_W + 2.0 * SEG_GAP))
+        .h(px(32.))
+        .child(
+            widgets::SelectionIndicator::new(
+                "effects-selection-indicator",
+                widgets::IndicatorRect::new(
+                    motion_selected as f32 * (SEG_W + SEG_GAP),
+                    2.0,
+                    SEG_W,
+                    28.0,
+                ),
+                p.highlight().to_hsla(),
+            )
+            .radius(6.0),
+        )
+        .children(segments);
+
+    let motion_row = div()
+        .flex()
+        .items_end()
+        .flex_wrap()
+        .gap(px(28.))
+        .child(cell(presence_demo.into_any_element(), "Presence（淡入 / 退场后卸载）"))
+        .child(cell(collapse_demo.into_any_element(), "Collapse（高度弹簧）"))
+        .child(cell(number_demo.into_any_element(), "AnimatedNumber（数值弹簧）"))
+        .child(cell(indicator_demo.into_any_element(), "SelectionIndicator（滑动选中底）"));
+    let motion_controls = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(8.))
+        .child(presence_toggle)
+        .child(collapse_toggle)
+        .child(number_minus)
+        .child(number_plus)
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(p.text_tips().to_hsla())
+                .child(format!("目标值 {motion_value}%")),
+        );
+
     div()
         .id("effects-page")
         .flex_1()
@@ -269,6 +455,15 @@ pub(crate) fn build_effects_page(
                         .child(tick_toggle)
                         .child(tick_dir),
                 )
+                .child(section(
+                    "M13 动效语义（motion）",
+                    "统一由 gpui spring / with_animation 驱动：过渡期才请求帧，收敛即停；\
+                     目标中途变化直接重定向（保留速度）；reduce_motion / --screenshot 下\
+                     直接落到终态。Presence 退场播完才卸载，Collapse 高度 0↔内容高，\
+                     AnimatedNumber 把插值值交给自定义绘制，SelectionIndicator 四维滑动。",
+                ))
+                .child(motion_row)
+                .child(motion_controls)
                 .into_any_element(),
         )
         .into_any_element()

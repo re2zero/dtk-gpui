@@ -69,6 +69,9 @@ pub(crate) const EXTRA_PAGES: [&str; 9] = [
 /// 进度特效页在 `PAGES + EXTRA_PAGES` 全表中的序号（Effects 是 EXTRA 第 6 项）。
 pub(crate) const EFFECTS_PAGE: usize = PAGES.len() + 5;
 
+/// ImageViewer 页序号（PAGES 第 16 项，索引 15）——GIF 播放的页面门控用。
+pub(crate) const IMAGEVIEWER_PAGE: usize = 15;
+
 pub(crate) fn build_placeholder_page(sel: usize, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::Styled;
     gpui_kit::div()

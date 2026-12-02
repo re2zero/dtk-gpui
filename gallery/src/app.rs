@@ -3,7 +3,7 @@
 use crate::prelude::*;
 use crate::assets::{init_ui_scale, load_sample_image};
 use crate::capture::SCREENSHOT_MODE;
-use crate::pages::EFFECTS_PAGE;
+use crate::pages::{EFFECTS_PAGE, IMAGEVIEWER_PAGE};
 use crate::pages::dialog::{demo_license_info, demo_license_texts};
 use crate::pages::widget::{CalDate, CalPopup};
 use std::path::PathBuf;
@@ -58,6 +58,10 @@ pub(crate) struct Gallery {
     pub(crate) switch_on: bool,
     pub(crate) check_on: bool,
     pub(crate) radio_idx: usize,
+    // 组合框（T9/M14）：下拉/选中/键盘
+    pub(crate) combo_state: gpui_kit::Entity<widgets::ComboBoxState>,
+    // 分段控件（T10/M14）：互斥段 + 滑动高亮
+    pub(crate) seg_state: gpui_kit::Entity<widgets::SegmentedControlState>,
     // 列表选中项 + 滚动列表状态（T15）
     pub(crate) list_sel: Option<usize>,
     pub(crate) list_state: gpui_kit::Entity<widgets::ListViewState>,
@@ -91,6 +95,11 @@ pub(crate) struct Gallery {
     pub(crate) circle_value: i32,
     pub(crate) tick_playing: bool,
     pub(crate) tick_direction: TickDirection,
+    // 动效语义演示（M13/T6）：presence 显隐 / collapse 展开 / 数值弹簧 / 滑动选中条
+    pub(crate) motion_present: bool,
+    pub(crate) motion_expanded: bool,
+    pub(crate) motion_value: i32,
+    pub(crate) motion_selected: usize,
     // 主窗口/标题栏（T25）：菜单、最大化/全屏、全屏自动隐藏、侧边栏、关闭演示
     pub(crate) win_menu_open: bool,
     pub(crate) win_maximized: bool,
@@ -314,6 +323,15 @@ impl Gallery {
             switch_on: true,
             check_on: false,
             radio_idx: 0,
+            combo_state: cx.new(|cx| {
+                widgets::ComboBoxState::with_items(
+                    vec!["选项一", "选项二", "选项三", "选项四（较长文本项）"],
+                    cx,
+                )
+            }),
+            seg_state: cx.new(|cx| {
+                widgets::SegmentedControlState::new(vec!["无", "手动", "自动"], cx)
+            }),
             list_sel: Some(1),
             list_state: cx.new(|_| widgets::ListViewState::default()),
             tree_state: cx.new(|_| widgets::TreeViewState {
@@ -363,6 +381,10 @@ impl Gallery {
             circle_value: 40,
             tick_playing: true,
             tick_direction: TickDirection::LeftToRight,
+            motion_present: true,
+            motion_expanded: true,
+            motion_value: 40,
+            motion_selected: 1,
             // 主窗口演示初值：菜单收起、普通态、侧边栏展开、分隔线显示
             win_menu_open: false,
             win_maximized: false,
@@ -419,6 +441,7 @@ impl Gallery {
             fd_filename,
         };
         gallery.sync_water_playing(cx);
+        gallery.sync_imageviewer_gif(cx);
         gallery
     }
 
@@ -438,6 +461,15 @@ impl Gallery {
         } else if !on_effects && playing {
             widgets::stop_water_progress(&self.water_state, cx);
         }
+    }
+
+    /// GIF 动图只在 ImageViewer 页可见时播放（截图模式冻结，避免基线抖动）。
+    pub(crate) fn sync_imageviewer_gif(&self, cx: &mut Context<Self>) {
+        if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let on_viewer = self.selected == IMAGEVIEWER_PAGE;
+        widgets::sync_gif_playing(&self.viewer_state, on_viewer, cx);
     }
     ///
     /// `record` 为 true 时写入返回/前进历史（侧栏/双击进入/Home 钮）；

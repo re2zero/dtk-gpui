@@ -159,6 +159,11 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            // M13：截图模式冻结动效最终态（with_animation / with_spring 直接渲染
+            // 终态），保证回归截图逐像素可复现；交互模式保持动效。
+            if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                cx.set_reduce_motion(true);
+            }
             DtkTheme::init_with_size_mode(cx, color_type, size_mode);
             // T7：视觉基准字体改为应用级注入（库默认系统字体，不再硬编码）。
             // Noto Sans CJK SC 是 Linux 逐像素基准的显式字体环境

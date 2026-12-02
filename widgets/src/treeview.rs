@@ -55,6 +55,7 @@ use theme::color::DtkColor;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::{child_id, frame_radius_for};
 use crate::listview::{CornerRadii, ItemPosition};
 
@@ -643,6 +644,8 @@ impl RenderOnce for TreeView {
         let on_select = self.on_select.clone();
         let state = self.state.clone();
         let row_h = self.row_height;
+        let a11y_id = a11y::id("tree", &id.to_string());
+        let a11y_label = a11y::label(a11y::KEY_TREE);
 
         let rows_el: Vec<gpui_kit::AnyElement> = rows
             .into_iter()
@@ -650,6 +653,8 @@ impl RenderOnce for TreeView {
                 let is_sel = selected == Some(row.id);
                 let row_id = child_id(&id, SharedString::from(format!("row-{}", row.id)));
                 let group_name = SharedString::from(format!("{}-row-{}", id, row.id));
+                let row_a11y_id = a11y::id("tree_item", &row_id.to_string());
+                let row_label = row.label.clone();
                 let on_select = on_select.clone();
                 let state = state.clone();
                 let is_branch = row.is_branch;
@@ -669,6 +674,12 @@ impl RenderOnce for TreeView {
 
                 div()
                     .id(row_id)
+                    .a11y_role(a11y::Role::TreeItem)
+                    .a11y_id(row_a11y_id)
+                    .a11y_label(row_label)
+                    .a11y_selected(is_sel)
+                    .aria_level(row.depth + 1)
+                    .when(is_branch, |d| d.a11y_expanded(expanded.contains(&row.id)))
                     .group(group_name.clone())
                     .relative()
                     .w_full()
@@ -751,6 +762,9 @@ impl RenderOnce for TreeView {
 
         let mut tree = div()
             .id(id)
+            .a11y_role(a11y::Role::Tree)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
             .w(px(self.width as f32))
             .flex()
             .flex_col()

@@ -35,6 +35,8 @@ use theme::ActiveDtkTheme;
 
 use icons::DtkIcon;
 
+use crate::a11y::{self, A11yExt as _};
+
 /// 组合子元素 id（NamedChild 语义，用于 keyed hover 状态与动画元素）。
 pub(crate) fn child_id(id: &ElementId, name: impl Into<SharedString>) -> ElementId {
     ElementId::from((id.clone(), name.into()))
@@ -327,9 +329,21 @@ impl RenderOnce for PushButton {
         let hover = resolve_button_colors(kind, BrushState::Hover, cx.dtk_palette(), cx.dtk_is_dark());
         let press = resolve_button_colors(kind, BrushState::Press, cx.dtk_palette(), cx.dtk_is_dark());
         let disabled = resolve_button_colors(kind, BrushState::Disabled, cx.dtk_palette(), cx.dtk_is_dark());
+        // 语义：DSuggestButton 是默认动作（AccessKit DefaultButton），
+        // Push/Warning 都是普通 Button。
+        let a11y_role = if kind == ButtonKind::Suggest {
+            a11y::Role::DefaultButton
+        } else {
+            a11y::Role::Button
+        };
+        let a11y_id = a11y::id("button", &self.id.to_string());
+        let label = self.label.clone();
 
         div()
             .id(self.id)
+            .a11y_role(a11y_role)
+            .a11y_id(a11y_id)
+            .a11y_label(label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -351,7 +365,7 @@ impl RenderOnce for PushButton {
                         d.on_click(move |e, w, cx| cb(e, w, cx))
                     })
             })
-            .child(self.label)
+            .child(label)
     }
 }
 
@@ -470,6 +484,8 @@ impl RenderOnce for IconButton {
         let (flat, circle, id) = (self.flat, self.circle, self.id.clone());
         let id_for_div = id.clone();
 
+        // DIconButton 无文案字段：可访问名回退到 DCI/SVG 资源名（T2）。
+        let icon_label = a11y::label_or_icon(None, Some(self.icon.name()));
         let icon_color = if self.disabled { disabled_fg } else if hovered { hover_fg } else { normal_fg };
         let icon = zoom_icon(
             self.icon.color(icon_color.to_hsla()).size(self.icon_size),
@@ -479,6 +495,9 @@ impl RenderOnce for IconButton {
 
         div()
             .id(id_for_div)
+            .a11y_role(a11y::Role::Button)
+            .a11y_id(a11y::id("button", &id.to_string()))
+            .a11y_label(icon_label)
             .flex()
             .items_center()
             .justify_center()
@@ -570,9 +589,14 @@ impl RenderOnce for ToolButton {
             (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
         let (hover_bg, press_bg) = (bg(BrushState::Hover), bg(BrushState::Press));
         let disabled_fg = disabled_color(p.button_text(), p.window(), dark);
+        let a11y_id = a11y::id("tool_button", &self.id.to_string());
+        let label = self.label.clone();
 
         div()
             .id(self.id)
+            .a11y_role(a11y::Role::Button)
+            .a11y_id(a11y_id)
+            .a11y_label(label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -710,6 +734,7 @@ impl RenderOnce for ButtonBox {
         };
 
         let box_key = box_id.clone();
+        let box_a11y_id = a11y::id("button_box", &box_id.to_string());
         let buttons = self.buttons.into_iter().enumerate().map(move |(i, btn)| {
             let position = if count == 1 {
                 BoxPos::OnlyOne
@@ -723,6 +748,10 @@ impl RenderOnce for ButtonBox {
             let checked = i == selected;
             let is_icon_seg = btn.icon.is_some();
             let key = child_id(&box_key, btn.name.clone());
+            // 段位可访问名：显式文本 → 图标资源名 → 通用图标名。
+            let seg_label = btn.label.clone().unwrap_or_else(|| {
+                a11y::label_or_icon(None, btn.icon.as_ref().map(|icon| icon.name()))
+            });
             let hovered = !disabled && hover_state(window, cx, &key);
             // T37 探针（t37_box）：iconSize 12×12；段宽 = 图标 12+4 + 2×段内边距
             // − 框边距（首/尾 −1，中 −2）⇒ 图标段 35/34/35；文本段 = advance+20 − 同序。
@@ -745,6 +774,12 @@ impl RenderOnce for ButtonBox {
 
             div()
                 .id(key.clone())
+                .a11y_role(a11y::Role::RadioButton)
+                .a11y_id(a11y::id("button_box", &key.to_string()))
+                .a11y_label(seg_label)
+                .a11y_toggled(checked)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(count)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -771,6 +806,8 @@ impl RenderOnce for ButtonBox {
 
         div()
             .id(box_id)
+            .a11y_role(a11y::Role::Group)
+            .a11y_id(box_a11y_id)
             .flex()
             .flex_row()
             .items_center()
@@ -854,6 +891,8 @@ impl RenderOnce for FloatingButton {
         let icon_color = if hovered { fg(BrushState::Hover) } else { fg(BrushState::Normal) };
         let disabled_bg = disabled_color(highlight, p.window(), dark);
 
+        // 纯图标按钮：可访问名回退到图标资源名（T2）。
+        let icon_label = a11y::label_or_icon(None, Some(self.icon.name()));
         let icon = zoom_icon(
             self.icon.color(icon_color.to_hsla()).size(self.icon_size),
             hovered,
@@ -863,6 +902,9 @@ impl RenderOnce for FloatingButton {
 
         div()
             .id(id_for_div)
+            .a11y_role(a11y::Role::Button)
+            .a11y_id(a11y::id("floating_button", &id.to_string()))
+            .a11y_label(icon_label)
             .flex()
             .items_center()
             .justify_center()
@@ -946,12 +988,17 @@ impl RenderOnce for CommandLinkButton {
         let (normal_fg, hover_fg, press_fg) =
             (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
         let disabled_fg = disabled_color(highlight, p.window(), dark);
+        let a11y_id = a11y::id("command_link", &self.id.to_string());
+        let label = self.label.clone();
 
         // T37 探针实测：DCommandLinkButton sizeHint 78×30（dcommandlinkbutton.cpp
         // LeftMargins3+RightMargins3+TextMargins4×2 / TopLeft3+Bottom3），文本 16px，
         // 纯文本链无底板（CE_TextButton 只画 Highlight 文本）。
         div()
             .id(self.id)
+            .a11y_role(a11y::Role::Button)
+            .a11y_id(a11y_id)
+            .a11y_label(label.clone())
             .flex()
             .items_center()
             .justify_center()
@@ -969,7 +1016,7 @@ impl RenderOnce for CommandLinkButton {
                         d.on_click(move |e, w, cx| cb(e, w, cx))
                     })
             })
-            .child(self.label)
+            .child(label)
     }
 }
 

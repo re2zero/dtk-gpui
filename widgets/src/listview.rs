@@ -34,6 +34,7 @@ use theme::color::DtkColor;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::child_id;
 
 // ---------------------------------------------------------------------------
@@ -274,6 +275,8 @@ impl RenderOnce for ListView {
         let hover_color = item_background_hover(p.item_background(), dark).to_hsla();
         let (bg_type, width, view_h, selected) =
             (self.background_type, self.width, self.view_height, self.selected);
+        let a11y_id = a11y::id("list", &id.to_string());
+        let a11y_label = a11y::label(a11y::KEY_LIST);
 
         // 行内容：委托 margins (10, r, 10, r)；文本左缘 = margins.left + 9（viewItemLayout）。
         let (ml, _mt, _mr, _mb) = effective_delegate_margins(bg_type, mode);
@@ -291,6 +294,8 @@ impl RenderOnce for ListView {
                 let is_sel = selected == Some(i);
                 let row_id = child_id(&id, SharedString::from(format!("row-{i}")));
                 let group_name = SharedString::from(format!("{}", row_id));
+                let row_a11y_id = a11y::id("list_item", &row_id.to_string());
+                let a11y_label = label.clone();
                 let on_select = self.on_select.clone();
                 // 选中态：PE_PanelItemViewItem 绘制 Highlight，恒为全圆角（与背景型/位置无关）。
                 let (tl, tr, br, bl) = if is_sel {
@@ -301,6 +306,12 @@ impl RenderOnce for ListView {
 
                 div()
                     .id(row_id)
+                    .a11y_role(a11y::Role::ListItem)
+                    .a11y_id(row_a11y_id)
+                    .a11y_label(a11y_label)
+                    .a11y_selected(is_sel)
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
                     .relative()
                     .w_full()
                     .h(px(LIST_ITEM_HEIGHT as f32))
@@ -389,6 +400,9 @@ impl RenderOnce for ListView {
         match (view_h, self.state) {
             (None, _) => div()
                 .id(id)
+                .a11y_role(a11y::Role::List)
+                .a11y_id(a11y_id)
+                .a11y_label(a11y_label)
                 .w(px(width as f32))
                 .child(rows_stack)
                 .into_any_element(),
@@ -396,6 +410,9 @@ impl RenderOnce for ListView {
                 // 未提供 state：不滚动，直接平铺（视口高度裁切）
                 div()
                     .id(id)
+                    .a11y_role(a11y::Role::List)
+                    .a11y_id(a11y_id)
+                    .a11y_label(a11y_label)
                     .w(px(width as f32))
                     .h(px(view_h as f32))
                     .overflow_hidden()
@@ -411,6 +428,9 @@ impl RenderOnce for ListView {
 
                 let stack = div()
                     .id(child_id(&id, "scroller"))
+                    .a11y_role(a11y::Role::List)
+                    .a11y_id(a11y_id)
+                    .a11y_label(a11y_label)
                     .w(px(width as f32))
                     .h(px(view_h as f32))
                     .overflow_hidden()

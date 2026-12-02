@@ -45,8 +45,9 @@ use theme::palette::Palette;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::{child_id, frame_radius_for, PushButton};
-use crate::inputs::{line_edit, line_edit_height_for};
+use crate::inputs::{line_edit_height_for, line_edit_with};
 
 // ---------------------------------------------------------------------------
 // 规格常量（dialog_constants.h + dstyle.cpp + oracle 实测）
@@ -721,6 +722,13 @@ impl RenderOnce for Dialog {
         let line = dialog_line_color(&p).to_hsla();
         let titlebar_height = dialog_titlebar_height_for(mode);
         let separator_height = dialog_separator_height_for(mode);
+        // 对话框可访问名：标题 → 正文 → 通用「对话框」。
+        let a11y_label = self
+            .title
+            .clone()
+            .or_else(|| self.message.clone())
+            .unwrap_or_else(|| a11y::label(a11y::KEY_DIALOG));
+        let a11y_id = a11y::id("dialog", &id.to_string());
 
         // ---- 标题栏：图标（左）+ 弹簧 + 关闭钮（右 50×50，图标 12）
         let mut titlebar = div()
@@ -744,9 +752,14 @@ impl RenderOnce for Dialog {
             let close_color = p.button_text().to_hsla();
             let on_close = self.on_close.clone();
             let glyph = px(DIALOG_CLOSE_ICON_SIZE as f32);
+            let close_id = child_id(&id, "close");
+            let close_a11y_id = a11y::id("dialog", &close_id.to_string());
             titlebar = titlebar.child(
                 div()
-                    .id(child_id(&id, "close"))
+                    .id(close_id)
+                    .a11y_role(a11y::Role::Button)
+                    .a11y_id(close_a11y_id)
+                    .a11y_label(a11y::label(a11y::KEY_DIALOG_CLOSE))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -867,6 +880,9 @@ impl RenderOnce for Dialog {
 
         let mut card = div()
             .id(id)
+            .a11y_role(a11y::Role::Dialog)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
             .flex()
             .flex_col()
             .w(px(self.width as f32))
@@ -976,6 +992,9 @@ impl RenderOnce for InputDialog {
         let edit_h = line_edit_height_for(cx);
         let clear = div()
             .id(child_id(&id, "clear"))
+            .a11y_role(a11y::Role::Button)
+            .a11y_id(a11y::id("dialog", &child_id(&id, "clear").to_string()))
+            .a11y_label(a11y::label(a11y::KEY_INPUT_CLEAR))
             .absolute()
             .right(px(3.))
             .top(px(((edit_h - DIALOG_CLEAR_BUTTON_HEIGHT) / 2.0) as f32))
@@ -1023,7 +1042,12 @@ impl RenderOnce for InputDialog {
             );
         let content = div()
             .relative()
-            .child(line_edit(&self.state, cx))
+            .child(line_edit_with(
+                &self.state,
+                format!("{}-edit", id),
+                a11y::label(a11y::KEY_INPUT_TEXT),
+                cx,
+            ))
             .when(has_text, |d| d.child(clear));
         let mut dialog = Dialog::new(child_id(&id, "dialog"))
             .content_gap(DIALOG_CONTENT_SPACING)

@@ -32,12 +32,16 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, hsla, point, quad, Animation, AnimationExt as _, App, BorderStyle, Bounds,
-    Corners, Edges, ElementId, IntoElement, Pixels, RenderOnce, SharedString, Window, px,
+    Corners, Edges, ElementId, IntoElement, Pixels, RenderOnce, SharedString, SpringAnimation,
+    Window, px,
 };
 
 use theme::color::{adjust_color, DtkColor};
 use theme::palette::{ColorGroup, DRole, Role};
 use theme::{ActiveDtkTheme, SizeMode};
+
+use crate::a11y::{self, A11yExt as _};
+use crate::motion::spring_standard;
 
 // ---------------------------------------------------------------------------
 // 几何/颜色真值（纯函数，单测锚点）
@@ -455,6 +459,8 @@ impl RenderOnce for ProgressBar {
         let highlight = p.q(group, Role::Highlight);
         let position = self.position();
         let id = self.id.clone();
+        let (a11y_value, a11y_min, a11y_max) = (self.value, self.min, self.max);
+        let a11y_id = a11y::id("progress", &id.to_string());
         let w = self.width;
         let has_text = self.format_text.is_some();
         let h = self
@@ -470,7 +476,13 @@ impl RenderOnce for ProgressBar {
         let text_center = self.text_center;
 
         let mut track = div()
-            .id(id)
+            .id(id.clone())
+            .a11y_role(a11y::Role::ProgressIndicator)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y::label(a11y::KEY_PROGRESS))
+            .aria_numeric_value(a11y_value)
+            .aria_min_numeric_value(a11y_min)
+            .aria_max_numeric_value(a11y_max)
             .relative()
             .w(px(w as f32))
             .h(px(h as f32))
@@ -481,22 +493,44 @@ impl RenderOnce for ProgressBar {
         // - 有文本：pill ∩ 填充矩形 → 左端圆角、右端直边（100% 时两端圆角）；
         // - 无文本：直接 drawRoundedRect(填充矩形, h/2)（再被 pill 裁切）→ 右端也圆角。
         // 渐变按**填充宽度**铺（QLinearGradient 的 start/end = fillRect 左右缘）。
-        if fill_w > 0.0 {
-            let round_right = !has_text;
-            track = track.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        paint_progress_fill(bounds, fill_w, w, h, base, round_right, window);
-                    },
-                )
+        //
+        // 动效（M13）：填充宽度走 spring——值变化时从当前宽度过渡，可中途改值；
+        // 截图 / reduce_motion 下 spring 直接落到目标值，绘制与静态路径逐像素一致。
+        let round_right = !has_text;
+        let fill_target = px(fill_w as f32);
+        let fill_anim_id = ElementId::from((id.clone(), SharedString::from("fill")));
+        let fill_text_anim_id =
+            ElementId::from((id.clone(), SharedString::from("fill-text")));
+        let inside_text = text.clone();
+        track = track.child(
+            div()
                 .absolute()
-                .left_0()
-                .top_0()
-                .w(px(w as f32))
-                .h(px(h as f32)),
-            );
-        }
+                .inset_0()
+                .with_spring(
+                    fill_anim_id,
+                    SpringAnimation::new(spring_standard())
+                        .to(fill_target)
+                        .from(fill_target),
+                    move |el, animated| {
+                        let fw = f32::from(animated) as f64;
+                        el.child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    paint_progress_fill(
+                                        bounds, fw, w, h, base, round_right, window,
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .w(px(w as f32))
+                            .h(px(h as f32)),
+                        )
+                    },
+                ),
+        );
 
         // 格式文本：填充内 HighlightedText / 填充外 ButtonText（chameleon CE_ProgressBarLabel
         // 在填充边界处硬切换；两层裁切等价实现）。label 子矩形为 (8,8,w-16,h-16)：
@@ -516,29 +550,45 @@ impl RenderOnce for ProgressBar {
             track = track.child(outside.child(t.clone()));
             // 文本切换点：chameleon 的 drawWidth = val*(labelW + 2*PM_FrameRadius)
             // = val*((w-16)+16) = val*w = 填充右缘；裁切层内保持整条文本布局。
-            let split = fill_w.min(w) as f32;
+            // 与填充共用同一 spring 参数，收敛轨迹一致（绘制顺序保持在 outside 之后）。
             if position > 0.0 {
-                let mut inside = div()
-                    .w(px(w as f32))
-                    .h_full()
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .text_size(px(16.))
-                    .text_color(highlighted_text);
-                if text_center {
-                    inside = inside.justify_center();
+                if let Some(t) = inside_text {
+                    track = track.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .with_spring(
+                                fill_text_anim_id,
+                                SpringAnimation::new(spring_standard())
+                                    .to(fill_target)
+                                    .from(fill_target),
+                                move |el, animated| {
+                                    let split = f32::from(animated).min(w as f32);
+                                    let mut inside = div()
+                                        .w(px(w as f32))
+                                        .h_full()
+                                        .px(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(16.))
+                                        .text_color(highlighted_text);
+                                    if text_center {
+                                        inside = inside.justify_center();
+                                    }
+                                    el.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top_0()
+                                            .h_full()
+                                            .w(px(split))
+                                            .overflow_hidden()
+                                            .child(inside.child(t)),
+                                    )
+                                },
+                            ),
+                    );
                 }
-                track = track.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .h_full()
-                        .w(px(split))
-                        .overflow_hidden()
-                        .child(inside.child(t)),
-                );
             }
         }
 
@@ -788,6 +838,9 @@ impl RenderOnce for IndeterminateProgressBar {
 
         let root = div()
             .id(id.clone())
+            .a11y_role(a11y::Role::ProgressIndicator)
+            .a11y_id(a11y::id("progress", &id.to_string()))
+            .a11y_label(a11y::label(a11y::KEY_PROGRESS))
             .relative()
             .overflow_hidden()
             .w(px(w as f32))

@@ -62,7 +62,9 @@ use theme::font::DtkThemeFontExt;
 use theme::palette::{ColorGroup, Role};
 use theme::{ActiveDtkTheme, SizeMode};
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::{child_id, frame_radius_for};
+use crate::motion::{IndicatorRect, SelectionIndicator};
 
 // ---------------------------------------------------------------------------
 // 规格常量（dtabbar.cpp + chameleonstyle.cpp + oracle 实测）
@@ -680,6 +682,7 @@ impl RenderOnce for TabBar {
         let state = self.state.clone();
         let closable = self.closable;
         let movable = self.movable;
+        let bar_a11y_id = a11y::id("tab_bar", &id.to_string());
 
         let snapshot = state.read(cx);
         let (text_widths, widths) = snapshot.measure_layout(cx, window, closable, mode);
@@ -744,6 +747,20 @@ impl RenderOnce for TabBar {
             rects.clone()
         };
 
+        // ---- 动效模式：选中底交给独立指示条（可在标签间滑动）；截图 /
+        // reduce_motion 下保留每个标签自绘选中底的静态路径，保证像素回归不变。
+        let selection_rect = if cx.reduce_motion() {
+            None
+        } else {
+            selected.and_then(|i| {
+                positions.get(i).map(|&(x, w)| {
+                    let (sx, sy, sw, sh) = tab_paint_rect_for(mode, (x, w));
+                    IndicatorRect::new(sx as f32, sy as f32, sw as f32, sh as f32)
+                })
+            })
+        };
+        let use_indicator = selection_rect.is_some();
+
         let mut tabs: Vec<gpui_kit::AnyElement> = Vec::new();
         for i in 0..tab_data.len() {
             let (x, w) = positions[i];
@@ -752,6 +769,8 @@ impl RenderOnce for TabBar {
             let is_hover = hovered == Some(i);
             let is_dragged = drag.map(|p| p.index == i).unwrap_or(false);
             let (label, icon) = tab_data[i].clone();
+            let tab_a11y_id = a11y::id("tab", &format!("{}-tab-{i}", id));
+            let tab_a11y_label = label.clone();
             let state_hover = state.clone();
             let state_close = state.clone();
             let on_close = self.on_close.clone();
@@ -762,6 +781,12 @@ impl RenderOnce for TabBar {
 
             let mut el = div()
                 .id(child_id(&id, SharedString::from(format!("tab-{i}"))))
+                .a11y_role(a11y::Role::Tab)
+                .a11y_id(tab_a11y_id)
+                .a11y_label(tab_a11y_label)
+                .a11y_selected(is_sel)
+                .aria_position_in_set(i + 1)
+                .aria_size_of_set(tab_data.len())
                 .absolute()
                 .left(px(px_ as f32))
                 .top(px(py_ as f32))
@@ -786,7 +811,7 @@ impl RenderOnce for TabBar {
                         }
                     });
                 })
-                .when(is_sel, |d| d.bg(selected_bg))
+                .when(is_sel && !use_indicator, |d| d.bg(selected_bg))
                 .when(!is_sel, |d| d.bg(normal_bg))
                 .when(is_hover && !is_sel, |d| d.bg(hover_bg))
                 .when(is_dragged, |d| d.opacity(0.65))
@@ -891,6 +916,9 @@ impl RenderOnce for TabBar {
                 el = el.child(
                     div()
                         .id(child_id(&id, SharedString::from(format!("close-{i}"))))
+                        .a11y_role(a11y::Role::Button)
+                        .a11y_id(a11y::id("tab", &format!("{}-close-{i}", id)))
+                        .a11y_label(a11y::label(a11y::KEY_TAB_CLOSE))
                         .absolute()
                         .left(px(close_left as f32))
                         .top(px(close_top as f32))
@@ -980,6 +1008,9 @@ impl RenderOnce for TabBar {
             add = Some(
                 div()
                     .id(child_id(&id, "add"))
+                    .a11y_role(a11y::Role::Button)
+                    .a11y_id(a11y::id("tab_bar", "add"))
+                    .a11y_label(a11y::label(a11y::KEY_TAB_ADD))
                     .absolute()
                     .left(px(add_x as f32))
                     .top(px(TAB_ADD_TOP as f32))
@@ -1032,6 +1063,14 @@ impl RenderOnce for TabBar {
             );
         }
 
+        // ---- 选中指示条：先于标签绘制（标签内容盖在其上），滑动由 motion 的
+        // 四维 spring 驱动。
+        let selection_indicator = selection_rect.map(|rect| {
+            SelectionIndicator::new(child_id(&id, "selection-indicator"), rect, selected_bg)
+                .radius(radius as f32)
+                .into_any_element()
+        });
+
         // ---- 鼠标交互（父级统一处理；子元素事件冒泡）
         let state_down = state.clone();
         let state_move = state.clone();
@@ -1044,6 +1083,9 @@ impl RenderOnce for TabBar {
 
         div()
             .id(id)
+            .a11y_role(a11y::Role::TabList)
+            .a11y_id(bar_a11y_id)
+            .a11y_label(a11y::label(a11y::KEY_TAB_BAR))
             .relative()
             .h(px(crate::sizemode::tab_bar_height(mode) as f32))
             .w_full()
@@ -1132,6 +1174,7 @@ impl RenderOnce for TabBar {
                     }
                 }
             })
+            .children(selection_indicator)
             .children(tabs)
             .children(flashes)
             .children(add)

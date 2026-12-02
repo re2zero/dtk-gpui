@@ -38,6 +38,7 @@ use gpui_kit::{
 
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::child_id;
 use crate::dialogs::rounded_rect_into;
 
@@ -263,6 +264,18 @@ impl RenderOnce for ScrollBar {
         let outside = scrollbar_outside_border(dark);
         let origin = self.origin.clone();
         let radius = ((hw.min(hh) / 2.0).max(0.0)) as f32;
+        let a11y_id = a11y::id("scrollbar", &self.id.to_string());
+        let a11y_label = if self.horizontal {
+            a11y::label(a11y::KEY_SCROLL_HORIZONTAL)
+        } else {
+            a11y::label(a11y::KEY_SCROLL_VERTICAL)
+        };
+        let a11y_orientation = if self.horizontal {
+            a11y::Orientation::Horizontal
+        } else {
+            a11y::Orientation::Vertical
+        };
+        let a11y_max = (self.content - self.viewport).max(0.0);
 
         let wipe = move |c: Hsla| {
             let mut c = c;
@@ -272,6 +285,13 @@ impl RenderOnce for ScrollBar {
 
         div()
             .id(self.id.clone())
+            .a11y_role(a11y::Role::ScrollBar)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
+            .aria_orientation(a11y_orientation)
+            .aria_numeric_value(self.offset)
+            .aria_min_numeric_value(0.0)
+            .aria_max_numeric_value(a11y_max)
             .w(px(bar_w as f32))
             .h(px(bar_h as f32))
             .relative()

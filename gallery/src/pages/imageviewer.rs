@@ -36,6 +36,41 @@ pub(crate) fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpu
         button("iv-reset", "复位", Box::new(|s| s.reset_all())),
     ];
 
+    // GIF 动图（T8）：现场生成 3 帧演示 GIF，避免仓库塞二进制；播放/暂停用于
+    // 验证页面门控（切走停表）、循环与裁剪暂停语义。
+    let gif_bytes = crate::assets::demo_gif_bytes();
+    let load_gif = button(
+        "iv-gif-load",
+        "载入动图（GIF）",
+        Box::new(move |s| {
+            let _ = s.set_gif_bytes(&gif_bytes);
+        }),
+    );
+    let play_gif = {
+        let st = viewer.clone();
+        div().flex().w(px(108.)).child(
+            PushButton::new("iv-gif-play", "播放动图")
+                .stretch()
+                .on_click(move |_, _, cx| {
+                    widgets::start_gif_animation(&st, cx);
+                }),
+        )
+    };
+    let pause_gif = {
+        let st = viewer.clone();
+        div().flex().w(px(108.)).child(
+            PushButton::new("iv-gif-pause", "暂停动图")
+                .stretch()
+                .on_click(move |_, _, cx| {
+                    widgets::stop_gif_animation(&st, cx);
+                }),
+        )
+    };
+    let buttons = buttons
+        .into_iter()
+        .chain([load_gif, play_gif, pause_gif])
+        .collect::<Vec<_>>();
+
     div()
         .id("imageviewer-page")
         .h_full()
@@ -74,7 +109,8 @@ pub(crate) fn build_imageviewer_page(g: &mut Gallery, p: &theme::Palette) -> gpu
                                 .size(550., 350.),
                         )
                         .child(label_caption(
-                            "DImageViewer 550×350：滚轮缩放（1.2^角度/240，锚点不动）/ 拖动平移 / ±90° 旋转 / 裁剪。",
+                            "DImageViewer 550×350：滚轮缩放（1.2^角度/240，锚点不动）/ 拖动平移 / ±90° 旋转 / 裁剪；\
+                             载入动图后按 250ms/帧循环（切页停表，裁剪时暂停）。",
                             p,
                         )),
                 ),

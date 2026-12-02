@@ -118,6 +118,7 @@ impl Render for Gallery {
                                 let _ = h.update(cx, |g, cx| {
                                     g.selected = i;
                                     g.sync_water_playing(cx);
+                                    g.sync_imageviewer_gif(cx);
                                     cx.notify();
                                 });
                             })

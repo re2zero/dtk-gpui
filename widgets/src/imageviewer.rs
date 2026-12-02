@@ -44,10 +44,15 @@
 //!   比例锁定不复刻）。
 //! - **视口背景**：Base（QAbstractScrollArea viewport 角色），图片缺省居中。
 //!
-//! 未实现：触摸捏合手势、双指旋转动画、SVG/动图内容项（上游用
-//! DGraphicsSVGItem/DGraphicsMovieItem；`set_image` 接静态位图）。
+//! 动图（T8）：GIF 由 `set_gif_bytes` 解码为整帧序列（image crate 已处理
+//! disposal 合成），`start_gif_animation` / `sync_gif_playing` 按帧延迟推进；
+//! 页面不可见时停表，裁剪时暂停（裁剪只作用于当前帧）。
+//!
+//! 未实现：触摸捏合手势、双指旋转动画、SVG 内容项（上游 DGraphicsSVGItem）；
+//! `set_image` 只接静态位图。
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -55,7 +60,7 @@ use gpui_kit::{
     RenderOnce, Window,
 };
 
-use image::RgbaImage;
+use image::{AnimationDecoder as _, RgbaImage};
 use theme::ActiveDtkTheme;
 
 // ---------------------------------------------------------------------------
@@ -365,6 +370,84 @@ pub fn crop_pixels(rect: ImageRect, image_w: u32, image_h: u32) -> Option<(u32, 
 }
 
 // ---------------------------------------------------------------------------
+// GIF 动图（T8）
+// ---------------------------------------------------------------------------
+
+/// GIF 帧延迟下限：过小延迟会让逐帧重绘占满 CPU。
+pub const GIF_MIN_DELAY_MS: u64 = 20;
+/// 0 / 非法延迟按 100ms 处理（浏览器对 `delay<=10ms` 的惯例）。
+pub const GIF_ZERO_DELAY_MS: u64 = 100;
+/// 单帧延迟上限：避免异常 GIF 长时间不刷新。
+pub const GIF_MAX_DELAY_MS: u64 = 1000;
+
+/// 解码后的 GIF 动画。
+///
+/// image 0.25 的 `GifDecoder` 已按 disposal 规则把每帧合成为整幅 canvas
+/// （`Frame::buffer()` 与逻辑屏幕同尺寸、left/top 归零），这里不再二次合成。
+#[derive(Clone, Debug)]
+pub struct GifAnimation {
+    frames: Vec<GifFrame>,
+    /// 循环次数；0 = 无限（Netscape 扩展语义）。
+    loop_count: u32,
+}
+
+#[derive(Clone, Debug)]
+struct GifFrame {
+    image: RgbaImage,
+    delay_ms: u64,
+}
+
+/// 解码 GIF 字节流 → `(整帧 RGBA, 帧延迟 ms)` 列表 + 循环次数（0 = 无限）。
+pub fn decode_gif(bytes: &[u8]) -> Result<(Vec<(RgbaImage, u64)>, u32), String> {
+    use std::io::Cursor;
+
+    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+        .map_err(|e| format!("GIF 解码失败：{e}"))?;
+    let loop_count = match decoder.loop_count() {
+        image::metadata::LoopCount::Infinite => 0,
+        image::metadata::LoopCount::Finite(n) => n.get(),
+    };
+    let frames = decoder
+        .into_frames()
+        .collect_frames()
+        .map_err(|e| format!("GIF 帧解码失败：{e}"))?;
+    let frames = frames
+        .into_iter()
+        .map(|frame| {
+            let delay = gif_delay_ms(frame.delay());
+            (frame.into_buffer(), delay)
+        })
+        .collect();
+    Ok((frames, loop_count))
+}
+
+/// GIF 延迟增量 → 毫秒：0/非法按 100ms，其余钳在 20..=1000ms。
+fn gif_delay_ms(delay: image::Delay) -> u64 {
+    let (numer, denom) = delay.numer_denom_ms();
+    if denom == 0 || numer == 0 {
+        return GIF_ZERO_DELAY_MS;
+    }
+    let ms = f64::from(numer) / f64::from(denom);
+    if ms <= 0.0 {
+        GIF_ZERO_DELAY_MS
+    } else {
+        normalize_gif_delay_ms(ms.round() as u64)
+    }
+}
+
+/// 调用方直接给毫秒时的归一化：0 按 100ms，其余钳在 20..=1000ms。
+///
+/// `decode_gif` 已经归一化；`set_gif_frames` 的公开入口也必须走同一规则，
+/// 否则 0ms 会让定时器空转（边界：调用方自有解码器）。
+fn normalize_gif_delay_ms(delay_ms: u64) -> u64 {
+    if delay_ms == 0 {
+        GIF_ZERO_DELAY_MS
+    } else {
+        delay_ms.clamp(GIF_MIN_DELAY_MS, GIF_MAX_DELAY_MS)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 状态
 // ---------------------------------------------------------------------------
 
@@ -396,6 +479,16 @@ pub struct ImageViewerState {
     rotated: Option<(i32, RgbaImage)>,
     /// 最近邻预缩放缓存（按设备像素尺寸 + 旋转）。
     scaled: Option<ScaledFrame>,
+    /// GIF 动图（None = 静态图）。
+    gif: Option<GifAnimation>,
+    /// 当前 GIF 帧下标。
+    gif_frame: usize,
+    /// 已完成的循环次数（有限循环 GIF 用）。
+    gif_loops: u32,
+    /// GIF 播放开关（页面可见时由 sync 驱动；截图模式关闭）。
+    gif_playing: bool,
+    /// 播放代次：启停/换图自增，旧定时器据此退出。
+    gif_epoch: u64,
 }
 
 /// 预缩放帧缓存（T47）。
@@ -424,6 +517,11 @@ impl Default for ImageViewerState {
             dpr: 1.0,
             rotated: None,
             scaled: None,
+            gif: None,
+            gif_frame: 0,
+            gif_loops: 0,
+            gif_playing: false,
+            gif_epoch: 0,
         }
     }
 }
@@ -445,8 +543,151 @@ impl ImageViewerState {
         self.crop = None;
         self.crop_start = None;
         self.pan_drag = None;
+        // 静态图替换掉动图：停旧定时器并清空帧序列。
+        self.gif = None;
+        self.gif_frame = 0;
+        self.gif_loops = 0;
+        self.gif_playing = false;
+        self.gif_epoch = self.gif_epoch.wrapping_add(1);
         self.rebuild();
     }
+
+    /// 载入 GIF 动图（`setFileName` 的动图分支）：解码后从第 0 帧开始，
+    /// 播放由 [`start_gif_animation`] / [`sync_gif_playing`] 驱动。
+    /// 返回帧数。
+    pub fn set_gif_bytes(&mut self, bytes: &[u8]) -> Result<usize, String> {
+        let (frames, loop_count) = decode_gif(bytes)?;
+        if frames.is_empty() {
+            return Err("GIF 不含任何帧".into());
+        }
+        let count = frames.len();
+        self.install_gif(frames, loop_count);
+        Ok(count)
+    }
+
+    /// 直接安装已解码帧（测试/调用方自有解码器）。
+    pub fn set_gif_frames(&mut self, frames: Vec<(RgbaImage, u64)>, loop_count: u32) {
+        if !frames.is_empty() {
+            self.install_gif(frames, loop_count);
+        }
+    }
+
+    fn install_gif(&mut self, frames: Vec<(RgbaImage, u64)>, loop_count: u32) {
+        let first = frames[0].0.clone();
+        self.original = Some(first.clone());
+        self.content = Some(first);
+        self.rotation = 0;
+        self.fit = FitMode::Auto;
+        self.scale = 1.0;
+        self.pan = (0.0, 0.0);
+        self.crop_mode = false;
+        self.crop = None;
+        self.crop_start = None;
+        self.pan_drag = None;
+        self.gif = Some(GifAnimation {
+            frames: frames
+                .into_iter()
+                .map(|(image, delay_ms)| GifFrame {
+                    image,
+                    delay_ms: normalize_gif_delay_ms(delay_ms),
+                })
+                .collect(),
+            loop_count,
+        });
+        self.gif_frame = 0;
+        self.gif_loops = 0;
+        self.gif_playing = false;
+        self.gif_epoch = self.gif_epoch.wrapping_add(1);
+        self.rebuild();
+    }
+
+    /// 当前图是否为 GIF 动图。
+    pub fn is_gif(&self) -> bool {
+        self.gif.is_some()
+    }
+
+    /// GIF 总帧数（静态图为 0）。
+    pub fn gif_frame_count(&self) -> usize {
+        self.gif.as_ref().map(|g| g.frames.len()).unwrap_or(0)
+    }
+
+    /// 当前 GIF 帧下标（静态图为 0）。
+    pub fn gif_frame_index(&self) -> usize {
+        self.gif_frame
+    }
+
+    /// 当前 GIF 帧应停留的毫秒数（静态图返回 None）。
+    pub fn gif_frame_delay_ms(&self) -> Option<u64> {
+        let gif = self.gif.as_ref()?;
+        gif.frames.get(self.gif_frame).map(|f| f.delay_ms)
+    }
+
+    /// 循环次数设置（0 = 无限）。
+    pub fn gif_loop_count(&self) -> u32 {
+        self.gif.as_ref().map(|g| g.loop_count).unwrap_or(0)
+    }
+
+    /// GIF 是否正在播放。
+    pub fn gif_playing(&self) -> bool {
+        self.gif_playing
+    }
+
+    /// 设置播放开关；返回是否发生变化（静态图/单帧 GIF 返回 false）。
+    pub fn set_gif_playing(&mut self, playing: bool) -> bool {
+        if self.gif.as_ref().map_or(true, |g| g.frames.len() < 2) || self.gif_playing == playing {
+            return false;
+        }
+        self.gif_playing = playing;
+        self.gif_epoch = self.gif_epoch.wrapping_add(1);
+        true
+    }
+
+    /// 推进一步到下一帧（循环/有限循环在此处理）。
+    ///
+    /// 返回是否发生了换帧；有限循环播完后 `gif_playing` 置 false。
+    /// 单帧 GIF 视为静态图：停表并返回 false，避免定时器空转。
+    pub fn advance_gif_frame(&mut self) -> bool {
+        let Some(gif) = self.gif.as_ref() else {
+            return false;
+        };
+        let len = gif.frames.len();
+        if len <= 1 {
+            if self.gif_playing {
+                self.gif_playing = false;
+                self.gif_epoch = self.gif_epoch.wrapping_add(1);
+            }
+            return false;
+        }
+        let loop_count = gif.loop_count;
+
+        if self.gif_frame + 1 >= len {
+            self.gif_loops = self.gif_loops.saturating_add(1);
+            if loop_count != 0 && self.gif_loops >= loop_count {
+                // 有限循环播完：停在最后一帧并停表（epoch 自增让旧定时器退出）。
+                self.gif_playing = false;
+                self.gif_epoch = self.gif_epoch.wrapping_add(1);
+                return false;
+            }
+            self.gif_frame = 0;
+        } else {
+            self.gif_frame += 1;
+        }
+
+        let Some(frame) = self
+            .gif
+            .as_ref()
+            .and_then(|g| g.frames.get(self.gif_frame))
+            .map(|f| f.image.clone())
+        else {
+            return false;
+        };
+        // 动图每帧都是完整 canvas：替换内容并让旋转/预缩放缓存失效。
+        self.original = Some(frame.clone());
+        self.content = Some(frame);
+        self.rebuild();
+        true
+    }
+
 
     /// clear()：清空图片并复位。
     pub fn clear(&mut self) {
@@ -697,6 +938,8 @@ impl ImageViewerState {
     /// beginCropImage：进入裁剪态。
     pub fn begin_crop(&mut self) {
         if self.content.is_some() {
+            // 裁剪框作用于当前帧：先暂停动图，避免框选期间画面跳动。
+            self.pause_gif();
             self.crop_mode = true;
             self.crop = None;
             self.crop_start = None;
@@ -731,6 +974,8 @@ impl ImageViewerState {
         self.fit = FitMode::Unfit;
         self.scale = keep_scale;
         self.pan = (0.0, 0.0);
+        // 裁剪只作用于当前帧：提交后停表，避免下一帧覆盖裁剪结果。
+        self.pause_gif();
         self.rebuild();
     }
 
@@ -806,6 +1051,88 @@ impl ImageViewerState {
     fn rebuild(&mut self) {
         self.rotated = None;
         self.scaled = None;
+    }
+
+    /// 暂停 GIF（裁剪等破坏帧序列的操作用）。
+    fn pause_gif(&mut self) {
+        if self.gif_playing {
+            self.gif_playing = false;
+            self.gif_epoch = self.gif_epoch.wrapping_add(1);
+        }
+    }
+}
+
+/// 启动 GIF 播放循环（幂等：静态图/单帧 GIF/已在播放时 no-op）。
+///
+/// 非逐帧常驻：每次只等当前帧的延迟，播完/暂停/换图（epoch 变化）即退出。
+pub fn start_gif_animation(state: &Entity<ImageViewerState>, cx: &mut App) {
+    let epoch = state.update(cx, |s, cx| {
+        let playable = s.gif.as_ref().is_some_and(|g| g.frames.len() >= 2);
+        if !playable || s.gif_playing {
+            return None;
+        }
+        s.gif_playing = true;
+        s.gif_epoch = s.gif_epoch.wrapping_add(1);
+        cx.notify();
+        Some(s.gif_epoch)
+    });
+    let Some(epoch) = epoch else {
+        return;
+    };
+
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        loop {
+            let delay = state.update(cx, |s, _| {
+                if !s.gif_playing || s.gif_epoch != epoch {
+                    None
+                } else {
+                    s.gif_frame_delay_ms()
+                }
+            });
+            let Some(delay) = delay else {
+                break;
+            };
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            let keep = state.update(cx, |s, cx| {
+                if !s.gif_playing || s.gif_epoch != epoch {
+                    return false;
+                }
+                s.advance_gif_frame();
+                cx.notify();
+                s.gif_playing && s.gif_epoch == epoch
+            });
+            if !keep {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// 停止 GIF 播放（幂等；帧停在当前位置）。
+pub fn stop_gif_animation(state: &Entity<ImageViewerState>, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        if s.gif_playing {
+            s.gif_playing = false;
+            s.gif_epoch = s.gif_epoch.wrapping_add(1);
+            cx.notify();
+        }
+    });
+}
+
+/// 页面可见性门控：只有 ImageViewer 可见时才让 GIF 播放。
+///
+/// 与 `sync_water_playing` 同一手法：把动画启停绑到页面可见性，避免切页后
+/// 仍在后台按帧重绘；截图模式由调用方跳过（冻结）。
+pub fn sync_gif_playing(state: &Entity<ImageViewerState>, visible: bool, cx: &mut App) {
+    let playing = state.read(cx).gif_playing();
+    if visible && !playing {
+        start_gif_animation(state, cx);
+    } else if !visible && playing {
+        stop_gif_animation(state, cx);
     }
 }
 
@@ -1313,5 +1640,192 @@ mod tests {
         assert_eq!(s.fit_mode(), FitMode::FitWidget);
         let expect = (550.0f64 / cw).min(350.0 / ch);
         assert!((s.scale_factor() - expect).abs() < 1e-9);
+    }
+
+    // ---- GIF 帧动画（T8） -------------------------------------------------
+
+    fn encode_demo_gif(delays_ms: &[u32]) -> Vec<u8> {
+        use image::codecs::gif::{GifEncoder, Repeat};
+        use image::{Delay, Frame, Rgba, RgbaImage};
+
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
+            encoder.set_repeat(Repeat::Infinite).unwrap();
+            for (i, delay) in delays_ms.iter().enumerate() {
+                let color = Rgba([(i as u8) * 60, 40, 200, 255]);
+                let img = RgbaImage::from_pixel(32, 32, color);
+                let frame =
+                    Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(*delay, 1));
+                encoder.encode_frame(frame).unwrap();
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn imageviewer_gif_decode_delays_and_frames() {
+        let bytes = encode_demo_gif(&[120, 250, 40]);
+        let (frames, loop_count) = decode_gif(&bytes).expect("GIF 解码");
+        assert_eq!(frames.len(), 3);
+        assert_eq!(loop_count, 0, "Repeat::Infinite 应为无限循环");
+        assert_eq!(
+            frames.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
+            vec![120, 250, 40]
+        );
+        assert_eq!(frames[0].0.dimensions(), (32, 32));
+        // 三帧内容不同（逐帧换色）。
+        assert_ne!(frames[0].0.get_pixel(0, 0), frames[1].0.get_pixel(0, 0));
+        assert_ne!(frames[1].0.get_pixel(0, 0), frames[2].0.get_pixel(0, 0));
+    }
+
+    #[test]
+    fn imageviewer_gif_delay_clamps() {
+        assert_eq!(
+            gif_delay_ms(image::Delay::from_numer_denom_ms(0, 1)),
+            GIF_ZERO_DELAY_MS
+        );
+        assert_eq!(
+            gif_delay_ms(image::Delay::from_numer_denom_ms(5, 1)),
+            GIF_MIN_DELAY_MS
+        );
+        assert_eq!(
+            gif_delay_ms(image::Delay::from_numer_denom_ms(5000, 1)),
+            GIF_MAX_DELAY_MS
+        );
+    }
+
+    #[test]
+    fn imageviewer_gif_single_frame_is_static() {
+        let img = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(vec![(img, 100)], 0);
+        assert_eq!(s.gif_frame_count(), 1);
+        assert_eq!(s.gif_frame_delay_ms(), Some(100));
+        // 单帧 GIF 不启动定时器：set_gif_playing/advance 都 no-op。
+        assert!(!s.set_gif_playing(true));
+        assert!(!s.gif_playing());
+        assert!(!s.advance_gif_frame());
+        assert!(!s.gif_playing());
+        assert_eq!(s.gif_frame_index(), 0);
+    }
+
+    #[test]
+    fn imageviewer_gif_invalid_bytes_returns_error() {
+        assert!(decode_gif(b"").is_err(), "空字节必须报错而不是 panic");
+        assert!(decode_gif(b"not a gif").is_err());
+        // 失败不破坏既有状态：初始为空时保持无图。
+        let mut s = ImageViewerState::new();
+        assert!(s.set_gif_bytes(b"not a gif").is_err());
+        assert!(!s.is_gif());
+        assert!(!s.has_image());
+    }
+
+    #[test]
+    fn imageviewer_gif_manual_frames_normalize_delays() {
+        let img = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let mut s = ImageViewerState::new();
+        // 调用方自有解码器可能给出 0/超范围延迟：与 decode_gif 同一归一化。
+        s.set_gif_frames(vec![(img.clone(), 0), (img.clone(), 5), (img, 5000)], 0);
+        assert_eq!(s.gif_frame_delay_ms(), Some(GIF_ZERO_DELAY_MS));
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_delay_ms(), Some(GIF_MIN_DELAY_MS));
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_delay_ms(), Some(GIF_MAX_DELAY_MS));
+    }
+
+    #[test]
+    fn imageviewer_gif_crop_pauses_playback() {
+        let a = RgbaImage::from_pixel(8, 8, image::Rgba([10, 0, 0, 255]));
+        let b = RgbaImage::from_pixel(8, 8, image::Rgba([20, 0, 0, 255]));
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(vec![(a, 100), (b, 100)], 0);
+        assert!(s.set_gif_playing(true));
+        let frame_before = s.gif_frame_index();
+
+        s.begin_crop();
+        assert!(!s.gif_playing(), "进入裁剪必须暂停动图");
+        assert_eq!(s.gif_frame_index(), frame_before);
+        // 结束裁剪（未画框）后仍保持暂停，不自动恢复。
+        s.end_crop();
+        assert!(!s.crop_mode());
+        assert!(!s.gif_playing());
+    }
+
+    #[test]
+    fn imageviewer_gif_empty_frames_ignored() {
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(Vec::new(), 0);
+        assert!(!s.is_gif(), "空帧列表不安装 GIF");
+        let a = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+        let b = RgbaImage::from_pixel(8, 8, image::Rgba([4, 5, 6, 255]));
+        s.set_gif_frames(vec![(a, 50), (b, 50)], 0);
+        assert_eq!(s.gif_frame_count(), 2);
+        // 已有 GIF 时再传空列表：保持原 GIF，不误清空。
+        s.set_gif_frames(Vec::new(), 0);
+        assert_eq!(s.gif_frame_count(), 2);
+    }
+
+    #[test]
+    fn imageviewer_gif_state_advances_and_loops() {
+        let red = RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]));
+        let green = RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255]));
+        let blue = RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 255, 255]));
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(vec![(red, 100), (green, 100), (blue, 100)], 0);
+
+        assert!(s.is_gif());
+        assert_eq!(s.gif_frame_count(), 3);
+        assert_eq!(s.gif_frame_index(), 0);
+        assert_eq!(s.gif_frame_delay_ms(), Some(100));
+        assert!(!s.gif_playing());
+
+        assert!(s.set_gif_playing(true));
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_index(), 1);
+        assert_eq!(
+            s.content.as_ref().unwrap().get_pixel(0, 0),
+            &image::Rgba([0, 255, 0, 255])
+        );
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_index(), 2);
+        // 无限循环：最后一帧之后回到第 0 帧。
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_index(), 0);
+        assert!(s.gif_playing());
+    }
+
+    #[test]
+    fn imageviewer_gif_finite_loop_stops_at_last_frame() {
+        let a = RgbaImage::from_pixel(8, 8, image::Rgba([10, 0, 0, 255]));
+        let b = RgbaImage::from_pixel(8, 8, image::Rgba([20, 0, 0, 255]));
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(vec![(a, 50), (b, 50)], 1);
+        assert_eq!(s.gif_loop_count(), 1);
+        assert!(s.set_gif_playing(true));
+
+        assert!(s.advance_gif_frame());
+        assert_eq!(s.gif_frame_index(), 1);
+        // 有限循环播完：不再回卷，停表并停在最后一帧。
+        assert!(!s.advance_gif_frame());
+        assert_eq!(s.gif_frame_index(), 1);
+        assert!(!s.gif_playing());
+    }
+
+    #[test]
+    fn imageviewer_static_image_replaces_gif() {
+        let a = RgbaImage::from_pixel(8, 8, image::Rgba([10, 0, 0, 255]));
+        let b = RgbaImage::from_pixel(8, 8, image::Rgba([20, 0, 0, 255]));
+        let mut s = ImageViewerState::new();
+        s.set_gif_frames(vec![(a, 50), (b, 50)], 0);
+        assert!(s.set_gif_playing(true));
+
+        s.set_image(RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])));
+        assert!(!s.is_gif());
+        assert_eq!(s.gif_frame_count(), 0);
+        assert!(!s.gif_playing());
+        assert_eq!(s.gif_frame_delay_ms(), None);
+        // 静态图的后续 advance 是 no-op。
+        assert!(!s.advance_gif_frame());
     }
 }

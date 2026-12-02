@@ -54,6 +54,40 @@ pub(crate) fn progress_picture(index: usize) -> Arc<gpui_kit::RenderImage> {
         .expect("progress picture index 0..2")
 }
 
+/// 演示用 3 帧 GIF（96×96，蓝/绿/红底 + 白色方块逐帧右移）。
+///
+/// 现场用 image 的 GifEncoder 生成，避免往仓库塞二进制动图；250ms/帧、
+/// 无限循环，用于 ImageViewer 的 GIF 帧动画演示与冒烟。
+pub(crate) fn demo_gif_bytes() -> Vec<u8> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    use image::{Delay, Frame, Rgba, RgbaImage};
+
+    let colors = [
+        Rgba([0x35, 0x8A, 0xDC, 0xFF]),
+        Rgba([0x2E, 0xA0, 0x43, 0xFF]),
+        Rgba([0xD4, 0x3B, 0x3B, 0xFF]),
+    ];
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .expect("GIF repeat 编码失败");
+        for (i, color) in colors.iter().enumerate() {
+            let mut img = RgbaImage::from_pixel(96, 96, *color);
+            let x0 = 12 + i as u32 * 24;
+            for y in 36..60 {
+                for x in x0..(x0 + 20).min(96) {
+                    img.put_pixel(x, y, Rgba([0xFF, 0xFF, 0xFF, 0xFF]));
+                }
+            }
+            let frame = Frame::from_parts(img, 0, 0, Delay::from_numer_denom_ms(250, 1));
+            encoder.encode_frame(frame).expect("GIF 帧编码失败");
+        }
+    }
+    bytes
+}
+
 /// 示例图片：dtkwidget collections 自带的 DArrowRectangle.png（golden 实测
 /// 即此图：峡谷壁纸截图）；缩到 ≤1200 宽控制内存。
 pub(crate) fn load_sample_image() -> Option<image::RgbaImage> {

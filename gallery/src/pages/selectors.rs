@@ -5,7 +5,7 @@ use crate::app::Gallery;
 use crate::assets::{dslider_picture};
 
 /// Slider 页：选择器族四控件全状态 + DSlider 全形态（T12/T39 逐控件校准）。
-pub(crate) fn build_selectors_page(g: &mut Gallery, _cx: &gpui_kit::App, p: &theme::Palette) -> gpui_kit::AnyElement {
+pub(crate) fn build_selectors_page(g: &mut Gallery, cx: &gpui_kit::App, p: &theme::Palette) -> gpui_kit::AnyElement {
     use gpui_kit::{div, px, IntoElement, Styled};
 
     let cell = |w: gpui_kit::AnyElement, name: &str| {
@@ -74,11 +74,32 @@ pub(crate) fn build_selectors_page(g: &mut Gallery, _cx: &gpui_kit::App, p: &the
     });
     let radio_dis = RadioButton::new("radio-dis").label("选项 4").disabled(true);
 
+    // 分段控件（T10/M14）：等宽三段（源码 Expanding），点击/←→/↑↓ 切换；
+    // 高亮滑动由 motion::SelectionIndicator 承载（reduce_motion 直接落位）。
+    let segmented = SegmentedControl::new("seg-demo", &g.seg_state).width(320.0);
+    let seg_caption = format!(
+        "DSegmentedControl 320×36（圆角 4、段间 1px）：当前选中「{}」。点击或 ←/→ 切换。",
+        g.seg_state.read(cx).model().selected_label().unwrap_or_default(),
+    );
+
     // DSlider 全形态（对照 collections：水平无刻度 / 左右图标 / 尖角刻度 / 垂直）
     let slider_plain = Slider::new(&g.slider_state).length(300.0);
     let slider_icons = Slider::new(&g.slider_state).length(447.0).icons(true);
     let slider_ticks = Slider::new(&g.slider_state2).length(507.0).ticks(7);
     let slider_vertical = Slider::new(&g.slider_state2).vertical().length(283.0);
+
+    // 组合框（T9/M14）：点开下拉；↑/↓ 移动高亮、Home/End 首尾、Enter/空格选中、
+    // Esc/F4 收起。弹层是绝对定位绘制，放在页面末尾并预留 180px，展开态不被
+    // 后续兄弟节点盖住。
+    let combo = ComboBox::new("combo-demo", &g.combo_state)
+        .width(240.0)
+        .label("DComboBox 演示");
+    let combo_model = g.combo_state.read(cx).model();
+    let combo_caption = format!(
+        "DComboBox 200×36（演示宽 240）：选中「{}」{}。弹层 4px 间距、项高 36、圆角 8。",
+        combo_model.selected_text(),
+        if combo_model.is_open() { "，当前展开" } else { "" },
+    );
 
     div()
         .id("selectors-page")
@@ -121,6 +142,8 @@ pub(crate) fn build_selectors_page(g: &mut Gallery, _cx: &gpui_kit::App, p: &the
                 )
                 .into_any_element(),
         )
+        .child(cell(segmented.into_any_element(), "DSegmentedControl"))
+        .child(label_caption(&seg_caption, p))
         .child(cell(slider_plain.into_any_element(), "DSlider"))
         .child(cell(slider_icons.into_any_element(), "DSlider（左右图标）"))
         .child(cell(slider_ticks.into_any_element(), "DSlider（刻度 / 尖角柄）"))
@@ -141,5 +164,8 @@ pub(crate) fn build_selectors_page(g: &mut Gallery, _cx: &gpui_kit::App, p: &the
                     .object_fit(gpui_kit::ObjectFit::Fill),
             ),
         )
+        .child(row(vec![cell(combo.into_any_element(), "DComboBox")]))
+        .child(label_caption(&combo_caption, p))
+        .child(div().h(px(180.)))
         .into_any_element()
 }

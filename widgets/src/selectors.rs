@@ -36,6 +36,8 @@ use theme::palette::{ColorGroup, DRole, Palette, Role};
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
+
 // ---------------------------------------------------------------------------
 // 几何真值（纯函数，单测锚点）
 // ---------------------------------------------------------------------------
@@ -251,6 +253,7 @@ fn slider_accent(p: &Palette, disabled: bool) -> DtkColor {
 #[derive(Clone, gpui_kit::IntoElement)]
 pub struct SwitchButton {
     id: ElementId,
+    label: Option<SharedString>,
     checked: bool,
     disabled: bool,
     on_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
@@ -258,7 +261,13 @@ pub struct SwitchButton {
 
 impl SwitchButton {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), checked: false, disabled: false, on_change: None }
+        Self { id: id.into(), label: None, checked: false, disabled: false, on_change: None }
+    }
+
+    /// 可访问名（DSwitchButton 无可见文本；缺省用 `dtk.a11y.switch`）。
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn checked(mut self, checked: bool) -> Self {
@@ -297,9 +306,18 @@ impl RenderOnce for SwitchButton {
         };
         // 静态绘制：未选贴轨道左缘，选中贴右缘（SE_SwitchButtonHandle moveLeft/moveRight）
         let hx = if checked { gw - hw } else { 0.0 };
+        let a11y_id = a11y::id("switch", &self.id.to_string());
+        let label = self
+            .label
+            .clone()
+            .unwrap_or_else(|| a11y::label(a11y::KEY_SWITCH));
 
         div()
             .id(self.id)
+            .a11y_role(a11y::Role::Switch)
+            .a11y_id(a11y_id)
+            .a11y_label(label)
+            .a11y_toggled(checked)
             .relative()
             .w(px((gw + SWITCH_FOCUS_RESERVE * 2.0) as f32))
             .h(px((gh + SWITCH_FOCUS_RESERVE * 2.0) as f32))
@@ -555,9 +573,23 @@ impl RenderOnce for CheckBox {
             });
 
         let text_color = role_color(&p, disabled, Role::WindowText);
+        let toggled = match self.state {
+            TriState::Checked => a11y::Toggled::True,
+            TriState::PartiallyChecked => a11y::Toggled::Mixed,
+            TriState::Unchecked => a11y::Toggled::False,
+        };
+        let a11y_id = a11y::id("checkbox", &self.id.to_string());
+        let label = self.label.clone();
+        let a11y_label = label
+            .clone()
+            .unwrap_or_else(|| a11y::label(a11y::KEY_CHECKBOX));
 
         div()
             .id(self.id)
+            .a11y_role(a11y::Role::CheckBox)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
+            .aria_toggled(toggled)
             .flex()
             .items_center()
             .h(px(SELECTOR_ROW_HEIGHT as f32))
@@ -570,7 +602,7 @@ impl RenderOnce for CheckBox {
                     })
             })
             .child(indicator)
-            .children(self.label.map(|l| {
+            .children(label.map(|l| {
                 div()
                     .ml(px((SELECTOR_SPACING - 2.0) as f32))
                     .text_size(px(16.))
@@ -700,9 +732,19 @@ impl RenderOnce for RadioButton {
         let text_color = role_color(&p, disabled, Role::WindowText);
 
         let indicator = radio_indicator(&p, dark, disabled, self.checked);
+        let checked = self.checked;
+        let a11y_id = a11y::id("radio", &self.id.to_string());
+        let label = self.label.clone();
+        let a11y_label = label
+            .clone()
+            .unwrap_or_else(|| a11y::label(a11y::KEY_RADIO));
 
         div()
             .id(self.id)
+            .a11y_role(a11y::Role::RadioButton)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
+            .a11y_toggled(checked)
             .flex()
             .items_center()
             .h(px(SELECTOR_ROW_HEIGHT as f32))
@@ -715,7 +757,7 @@ impl RenderOnce for RadioButton {
                     })
             })
             .child(indicator)
-            .children(self.label.map(|l| {
+            .children(label.map(|l| {
                 div()
                     .ml(px((SELECTOR_SPACING - 1.0) as f32))
                     .text_size(px(16.))
@@ -752,6 +794,7 @@ impl Render for SliderDrag {
 pub struct Slider {
     id: ElementId,
     state: Entity<SliderState>,
+    label: Option<SharedString>,
     orientation: SliderOrientation,
     length: f64,
     ticks: usize,
@@ -764,12 +807,19 @@ impl Slider {
         Self {
             id: ElementId::from(("dtk-slider", state.entity_id())),
             state: state.clone(),
+            label: None,
             orientation: SliderOrientation::Horizontal,
             length: 200.0,
             ticks: 0,
             icons: false,
             disabled: false,
         }
+    }
+
+    /// 可访问名（滑条无可见文本；缺省用 `dtk.a11y.slider`）。
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     pub fn vertical(mut self) -> Self {
@@ -876,6 +926,20 @@ impl RenderOnce for Slider {
         ));
         let drag_id_move = drag_id.clone();
 
+        let a11y_id = a11y::id("slider", &self.id.to_string());
+        let a11y_label = self
+            .label
+            .clone()
+            .unwrap_or_else(|| a11y::label(a11y::KEY_SLIDER));
+        let (value, min, max) = {
+            let state = self.state.read(cx);
+            (
+                f64::from(state.value().end()),
+                f64::from(state.min_value()),
+                f64::from(state.max_value()),
+            )
+        };
+
         let mut area = div()
             .id(ElementId::from((
                 self.id.clone(),
@@ -884,6 +948,17 @@ impl RenderOnce for Slider {
                     self.orientation, length as i32, self.ticks, self.icons
                 )),
             )))
+            .a11y_role(a11y::Role::Slider)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
+            .aria_orientation(if vertical {
+                gpui_kit::Orientation::Vertical
+            } else {
+                gpui_kit::Orientation::Horizontal
+            })
+            .aria_numeric_value(value)
+            .aria_min_numeric_value(min)
+            .aria_max_numeric_value(max)
             .relative()
             .w(px(if vertical { metrics.row_height } else { length } as f32))
             .h(px(if vertical { length } else { metrics.row_height } as f32))

@@ -80,6 +80,7 @@ use theme::palette::Palette;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
 use crate::buttons::child_id;
 use crate::flags::{read_flag, remove_flag, set_flag};
 use crate::tabbar::measure_text_width;
@@ -776,6 +777,20 @@ impl WindowButton {
         }
     }
 
+    /// 可访问名 i18n 键；`Max` 在最大化态语义是「还原」。
+    pub fn label_key(self, maximized: bool) -> &'static str {
+        match self {
+            Self::Menu => a11y::KEY_TITLEBAR_MENU,
+            Self::Min => a11y::KEY_TITLEBAR_MINIMIZE,
+            Self::Max if maximized => a11y::KEY_TITLEBAR_RESTORE,
+            Self::Max => a11y::KEY_TITLEBAR_MAXIMIZE,
+            Self::QuitFull => a11y::KEY_TITLEBAR_QUIT_FULL,
+            Self::Close => a11y::KEY_TITLEBAR_CLOSE,
+        }
+    }
+
+    /// 兼容期保留的固定中文标签；渲染路径改用 [`Self::label_key`] + i18n。
+    #[deprecated(note = "use WindowButton::label_key with crate::i18n::t")]
     pub fn accessible_label(self) -> &'static str {
         match self {
             Self::Menu => "窗口菜单",
@@ -839,9 +854,14 @@ fn window_button_element(
     let bg = window_button_background(&p, hovered, pressed);
     let glyph_color = window_button_glyph_color(&p, pressed);
     let glyph = button.glyph(maximized);
+    let a11y_id = a11y::id("titlebar", button.name());
+    let a11y_label = a11y::label(button.label_key(maximized));
 
     let el = div()
         .id(bid.clone())
+        .a11y_role(a11y::Role::Button)
+        .a11y_id(a11y_id)
+        .a11y_label(a11y_label)
         .flex()
         .items_center()
         .justify_center()
@@ -1171,6 +1191,9 @@ impl RenderOnce for Titlebar {
             left_area = left_area.child(
                 div()
                     .id(sid.clone())
+                    .a11y_role(a11y::Role::Button)
+                    .a11y_id(a11y::id("titlebar", "sidebar-toggle"))
+                    .a11y_label(a11y::label(a11y::KEY_TITLEBAR_SIDEBAR_TOGGLE))
                     .w(px(TITLEBAR_SIDEBAR_BUTTON as f32))
                     .h(px(TITLEBAR_SIDEBAR_BUTTON as f32))
                     .flex_shrink_0()
@@ -1313,8 +1336,11 @@ impl RenderOnce for Titlebar {
         let framed = self.framed;
         let frame_border = p.frame_border().to_hsla();
         let drag_id = id.clone();
+        let bar_a11y_id = a11y::id("titlebar", &id.to_string());
         let bar = div()
             .id(id.clone())
+            .a11y_role(a11y::Role::TitleBar)
+            .a11y_id(bar_a11y_id)
             .relative()
             .w_full()
             .h(px(height as f32))
@@ -2148,6 +2174,32 @@ mod tests {
     fn titlebar_height_follows_size_mode() {
         assert_eq!(titlebar_height_for(SizeMode::Normal), 50.0);
         assert_eq!(titlebar_height_for(SizeMode::Compact), 40.0);
+    }
+
+    /// T2 契约：三键都有双语文案键，最大化态 Max 语义 = 还原。
+    #[test]
+    fn window_button_a11y_label_keys() {
+        for button in [
+            WindowButton::Menu,
+            WindowButton::Min,
+            WindowButton::Max,
+            WindowButton::QuitFull,
+            WindowButton::Close,
+        ] {
+            for maximized in [false, true] {
+                let key = button.label_key(maximized);
+                assert!(crate::a11y::LABEL_KEYS.contains(&key), "未登记的 a11y 键 {key}");
+                assert_ne!(crate::i18n::t(key), key, "缺少翻译: {key}");
+            }
+        }
+        assert_eq!(
+            WindowButton::Max.label_key(true),
+            crate::a11y::KEY_TITLEBAR_RESTORE
+        );
+        assert_eq!(
+            WindowButton::Max.label_key(false),
+            crate::a11y::KEY_TITLEBAR_MAXIMIZE
+        );
     }
 
     #[test]

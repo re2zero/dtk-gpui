@@ -1,0 +1,675 @@
+//! DComboBox 基础组合框（M14/T9）——下拉列表 + 选中 + 键盘。
+//!
+//! 真值来源：
+//! - `dtkwidget/src/widgets/dcombobox.cpp`：`setMaxVisibleItems(10)`；
+//!   `computeWidthHint` 按最长项 + `CT_ComboBox` 的省略号宽度计算弹层宽。
+//! - `qt6integration/styleplugins/chameleon/chameleonstyle.cpp` CC_ComboBox：
+//!   非编辑态字段 = `PE_PanelButtonCommand`（普通按钮面板：36 高、圆角 8、
+//!   Light→Dark 渐变、1px FrameBorder）；文本左内边距
+//!   `Layout_ChildMarginWidth(4) + ComboBox_ContentLeftMargin(6) = 10`，
+//!   右侧让出 `ComboBox_ArrowButtonWidth(40)`；文本 `ElideRight`。
+//!
+//! 基础版范围：非编辑、纯文本项、单选。不含可编辑输入框、图标项、
+//! 分组/多选、弹层滚动（项数 > [`COMBO_MAX_VISIBLE_ITEMS`] 时只渲染前 10 项）。
+//!
+//! 键盘（Qt QComboBox 非编辑态语义）：
+//! - 关闭：`Up/Down/Home/End` 直接改选中项；`Space/Enter/F4` 打开；
+//! - 打开：`Up/Down/Home/End` 移动高亮；`Enter/Space` 确认并关闭；
+//!   `Escape` 关闭不确认。
+
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    canvas, div, point, px, App, Context, ElementId, Entity, FocusHandle, IntoElement,
+    KeyDownEvent, MouseButton, PathBuilder, RenderOnce, SharedString, Window,
+};
+
+use theme::color::DtkColor;
+use theme::font::DtkThemeFontExt;
+use theme::ActiveDtkTheme;
+
+use crate::a11y::{self, A11yExt as _};
+use crate::buttons::{BrushState, ButtonKind, button_geometry, resolve_button_colors};
+use crate::tabbar::measure_text_width;
+
+// ---------------------------------------------------------------------------
+// 几何 / 行为常量
+// ---------------------------------------------------------------------------
+
+/// 字段右侧箭头区宽度（chameleon `ComboBox_ArrowButtonWidth`）。
+pub const COMBO_ARROW_WIDTH: f64 = 40.0;
+/// 字段文本左内边距（`Layout_ChildMarginWidth + ComboBox_ContentLeftMargin`）。
+pub const COMBO_TEXT_LEFT: f64 = 10.0;
+/// 字段文本右缘预留（给箭头区让位）。
+pub const COMBO_TEXT_RIGHT: f64 = 30.0;
+/// 弹层与字段的间距。
+pub const COMBO_POPUP_GAP: f64 = 4.0;
+/// 弹层项高（与按钮/输入行高一致）。
+pub const COMBO_ITEM_HEIGHT: f64 = 36.0;
+/// 弹层内边距。
+pub const COMBO_POPUP_PADDING: f64 = 4.0;
+/// 弹层最大可见项数（DComboBox `MaxVisibleItems`）。
+pub const COMBO_MAX_VISIBLE_ITEMS: usize = 10;
+/// 默认字段宽度（未按内容测量时的兜底）。
+pub const COMBO_DEFAULT_WIDTH: f64 = 200.0;
+/// 弹层圆角（PM_FrameRadius）。
+pub const COMBO_POPUP_RADIUS: f64 = 8.0;
+
+// ---------------------------------------------------------------------------
+// 纯逻辑模型（选中 / 开合 / 高亮 / 键盘）
+// ---------------------------------------------------------------------------
+
+/// 组合框的纯状态机：不依赖窗口/焦点，便于单测。
+pub struct ComboBoxModel {
+    items: Vec<SharedString>,
+    selected: usize,
+    open: bool,
+    /// 打开时的高亮项（键盘/鼠标移动；确认后才改 selected）。
+    highlight: Option<usize>,
+}
+
+impl ComboBoxModel {
+    /// 带初始项创建；默认选中第 0 项。
+    pub fn new<I: Into<SharedString>>(items: Vec<I>) -> Self {
+        Self {
+            items: items.into_iter().map(Into::into).collect(),
+            selected: 0,
+            open: false,
+            highlight: None,
+        }
+    }
+
+    /// 项列表。
+    pub fn items(&self) -> &[SharedString] {
+        &self.items
+    }
+
+    /// 当前选中下标（空列表为 0）。
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    /// 当前选中项文本（空列表为空串）。
+    pub fn selected_text(&self) -> SharedString {
+        self.items
+            .get(self.selected)
+            .cloned()
+            .unwrap_or_else(|| SharedString::from(""))
+    }
+
+    /// 弹层是否打开。
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 打开时的高亮项。
+    pub fn highlight(&self) -> Option<usize> {
+        self.highlight
+    }
+
+    /// 替换项列表：选中下标钳到新范围；打开时高亮跟随选中。
+    /// 返回是否发生变化。
+    pub fn set_items<I: Into<SharedString>>(&mut self, items: Vec<I>) -> bool {
+        let items: Vec<SharedString> = items.into_iter().map(Into::into).collect();
+        let changed = items != self.items;
+        if !changed {
+            return false;
+        }
+        self.items = items;
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.open = false;
+            self.highlight = None;
+        } else {
+            self.selected = self.selected.min(self.items.len() - 1);
+            if self.open {
+                self.highlight = Some(self.selected);
+            }
+        }
+        true
+    }
+
+    /// 选中某一项并关闭弹层（点击/Enter 确认）。
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        let changed = self.selected != index || self.open;
+        self.selected = index;
+        self.open = false;
+        self.highlight = None;
+        changed
+    }
+
+    /// 设置弹层开合；空列表不能打开。返回是否变化。
+    pub fn set_open(&mut self, open: bool) -> bool {
+        if self.items.is_empty() || self.open == open {
+            return false;
+        }
+        self.open = open;
+        self.highlight = open.then_some(self.selected);
+        true
+    }
+
+    /// 切换弹层开合。
+    pub fn toggle_open(&mut self) -> bool {
+        self.set_open(!self.open)
+    }
+
+    /// 打开态移动高亮（循环）；关闭态等同于改选中项（Qt Up/Down 行为）。
+    pub fn move_highlight(&mut self, delta: isize) -> bool {
+        if self.items.is_empty() {
+            return false;
+        }
+        let len = self.items.len() as isize;
+        let base = if self.open {
+            self.highlight.unwrap_or(self.selected)
+        } else {
+            self.selected
+        } as isize;
+        let next = (base + delta).rem_euclid(len) as usize;
+        self.move_highlight_to(next)
+    }
+
+    /// 高亮/选中直接跳到某一项（Home/End）。
+    pub fn move_highlight_to(&mut self, index: usize) -> bool {
+        if self.items.is_empty() || index >= self.items.len() {
+            return false;
+        }
+        if self.open {
+            let changed = self.highlight != Some(index);
+            self.highlight = Some(index);
+            changed
+        } else {
+            let changed = self.selected != index;
+            self.selected = index;
+            changed
+        }
+    }
+
+    /// 确认高亮项（打开态 Enter/Space）：选中并关闭。
+    pub fn accept_highlight(&mut self) -> bool {
+        if !self.open {
+            return false;
+        }
+        let index = self.highlight.unwrap_or(self.selected);
+        self.select(index)
+    }
+
+    /// 键名（gpui `KeyDownEvent.keystroke.key`）驱动；返回是否处理。
+    ///
+    /// 与 `on_key_down` 分离，便于单测不构造窗口事件。
+    pub fn handle_key(&mut self, key: &str) -> bool {
+        match key {
+            "up" => self.move_highlight(-1),
+            "down" => self.move_highlight(1),
+            "home" => self.move_highlight_to(0),
+            "end" => self
+                .items
+                .len()
+                .checked_sub(1)
+                .map(|last| self.move_highlight_to(last))
+                .unwrap_or(false),
+            "enter" | "space" => {
+                if self.open {
+                    self.accept_highlight()
+                } else {
+                    self.set_open(true)
+                }
+            }
+            "escape" => self.set_open(false),
+            "f4" => self.toggle_open(),
+            _ => false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 状态（模型 + 焦点）
+// ---------------------------------------------------------------------------
+
+/// DComboBox 状态（调用方以 `cx.new` 持有）。
+pub struct ComboBoxState {
+    model: ComboBoxModel,
+    focus: FocusHandle,
+}
+
+impl ComboBoxState {
+    /// 空组合框（之后用 [`ComboBoxState::model_mut`] 的 `set_items` 填充）。
+    pub fn new(cx: &mut App) -> Self {
+        Self::with_items(Vec::<SharedString>::new(), cx)
+    }
+
+    /// 带初始项创建；默认选中第 0 项。
+    pub fn with_items<I: Into<SharedString>>(items: Vec<I>, cx: &mut App) -> Self {
+        Self {
+            model: ComboBoxModel::new(items),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// 只读模型。
+    pub fn model(&self) -> &ComboBoxModel {
+        &self.model
+    }
+
+    /// 可变模型（选中/开合等交互改这里）。
+    pub fn model_mut(&mut self) -> &mut ComboBoxModel {
+        &mut self.model
+    }
+
+    /// 焦点句柄（字段点击后获得焦点，键盘事件用它路由）。
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.handle_key(event.keystroke.key.as_str()) {
+            cx.notify();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 控件
+// ---------------------------------------------------------------------------
+
+/// DComboBox：按钮面板字段 + 浮层列表。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct ComboBox {
+    id: ElementId,
+    state: Entity<ComboBoxState>,
+    width: f64,
+    disabled: bool,
+    label: Option<SharedString>,
+}
+
+impl ComboBox {
+    /// `id` 在当前视图内必须唯一（弹层/项 id 与键盘路由都按它派生）。
+    pub fn new(id: impl Into<ElementId>, state: &Entity<ComboBoxState>) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            width: COMBO_DEFAULT_WIDTH,
+            disabled: false,
+            label: None,
+        }
+    }
+
+    /// 字段宽度（默认 200；弹层至少同宽）。
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = width.max(COMBO_ARROW_WIDTH + COMBO_TEXT_LEFT + COMBO_TEXT_RIGHT);
+        self
+    }
+
+    /// 禁用态（按钮 Disabled 色组）。
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// 可访问名（默认取当前选中项文本）。
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+}
+
+fn child_id(base: &ElementId, name: impl Into<SharedString>) -> ElementId {
+    ElementId::from((base.clone(), name.into()))
+}
+
+impl RenderOnce for ComboBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (h, radius, _) = button_geometry(cx);
+        let p = cx.dtk_palette().clone();
+        let dark = cx.dtk_is_dark();
+        let family = cx.dtk_font().effective_family();
+
+        let (items, selected, open, highlight, focus, selected_text) = {
+            let s = self.state.read(cx);
+            let m = s.model();
+            (
+                m.items().to_vec(),
+                m.selected_index(),
+                m.is_open(),
+                m.highlight(),
+                s.focus_handle(),
+                m.selected_text(),
+            )
+        };
+
+        let normal = resolve_button_colors(ButtonKind::Push, BrushState::Normal, &p, dark);
+        let hover = resolve_button_colors(ButtonKind::Push, BrushState::Hover, &p, dark);
+        let press = resolve_button_colors(ButtonKind::Push, BrushState::Press, &p, dark);
+        let disabled = resolve_button_colors(ButtonKind::Push, BrushState::Disabled, &p, dark);
+        let text_color = normal.fg;
+
+        let a11y_id = a11y::id("combobox", &self.id.to_string());
+        let a11y_label = self
+            .label
+            .clone()
+            .unwrap_or_else(|| selected_text.clone());
+        let a11y_list_id = a11y::id("combobox_list", &self.id.to_string());
+
+        // 弹层宽度：最长项 + 省略号/内边距（>= 字段宽）。
+        let max_item = items
+            .iter()
+            .map(|t| measure_text_width(window, t, &family, 16.0))
+            .fold(0.0f64, f64::max);
+        let popup_w = (max_item + 32.0).max(self.width);
+
+        let state_toggle = self.state.clone();
+        let focus_toggle = focus.clone();
+        let state_row = self.state.clone();
+        let id = self.id.clone();
+
+        let field = div()
+            .id(self.id.clone())
+            .a11y_role(a11y::Role::ComboBox)
+            .a11y_id(a11y_id)
+            .a11y_label(a11y_label)
+            .a11y_expanded(open)
+            .relative()
+            .w(px(self.width as f32))
+            .h(h)
+            .rounded(radius)
+            .text_size(px(16.))
+            .text_color(text_color)
+            .track_focus(&focus)
+            .on_key_down(window.listener_for(&self.state, ComboBoxState::on_key_down))
+            .when(self.disabled, |d| {
+                d.bg(disabled.bg)
+                    .text_color(disabled.fg)
+                    .cursor_default()
+            })
+            .when(!self.disabled, |d| {
+                d.bg(normal.bg)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover.bg))
+                    .active(move |s| s.bg(press.bg))
+                    .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                        focus_toggle.focus(window, cx);
+                        state_toggle.update(cx, |s, cx| {
+                            if s.model_mut().toggle_open() {
+                                cx.notify();
+                            }
+                        });
+                    })
+            })
+            // 选中文本：左 10、右让 30，省略号截断（chameleon ElideRight）。
+            .child(
+                div()
+                    .absolute()
+                    .left(px(COMBO_TEXT_LEFT as f32))
+                    .right(px(COMBO_TEXT_RIGHT as f32))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .text_ellipsis()
+                    .child(selected_text),
+            )
+            // 箭头：右侧 40 宽区内居中画 10×5 下折线（SP_ArrowDown 近似）。
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let cx_ = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
+                        let cy_ = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
+                        let mut path = PathBuilder::stroke(px(1.5));
+                        path.move_to(point(px(cx_ - 5.0), px(cy_ - 2.5)));
+                        path.line_to(point(px(cx_), px(cy_ + 2.5)));
+                        path.line_to(point(px(cx_ + 5.0), px(cy_ - 2.5)));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, text_color);
+                        }
+                    },
+                )
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(COMBO_ARROW_WIDTH as f32))
+                .h(h),
+            );
+
+        let popup = open.then(|| {
+            let rows = items
+                .iter()
+                .take(COMBO_MAX_VISIBLE_ITEMS)
+                .enumerate()
+                .map(|(i, text)| {
+                    let is_sel = i == selected;
+                    let is_hl = highlight == Some(i);
+                    let state = state_row.clone();
+                    let row_id = child_id(&id, SharedString::from(format!("item-{i}")));
+                    div()
+                        .id(row_id)
+                        .a11y_role(a11y::Role::ListBoxOption)
+                        .a11y_id(a11y::id("combobox_option", &format!("{}-{i}", id)))
+                        .a11y_label(text.clone())
+                        .a11y_selected(is_sel)
+                        .aria_position_in_set(i + 1)
+                        .aria_size_of_set(items.len())
+                        .h(px(COMBO_ITEM_HEIGHT as f32))
+                        .px(px(COMBO_TEXT_LEFT as f32))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_ellipsis()
+                        .cursor_pointer()
+                        .when(is_sel, |d| {
+                            d.bg(p.highlight().to_hsla())
+                                .text_color(p.highlighted_text().to_hsla())
+                        })
+                        .when(!is_sel && is_hl, |d| d.bg(p.item_background().to_hsla()))
+                        .when(!is_sel && !is_hl, |d| {
+                            let hover_bg = p.item_background().to_hsla();
+                            d.hover(move |s| s.bg(hover_bg))
+                        })
+                        .child(text.clone())
+                        .on_mouse_down(MouseButton::Left, move |_event, _window, cx| {
+                            // 阻止冒泡到字段的 toggle（否则选中后又被重新打开）。
+                            cx.stop_propagation();
+                            state.update(cx, |s, cx| {
+                                if s.model_mut().select(i) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                });
+
+            div()
+                .id(child_id(&id, "popup"))
+                .a11y_role(a11y::Role::ListBox)
+                .a11y_id(a11y_list_id)
+                .absolute()
+                .left_0()
+                .top(px(f32::from(h) + COMBO_POPUP_GAP as f32))
+                .w(px(popup_w as f32))
+                .p(px(COMBO_POPUP_PADDING as f32))
+                .flex()
+                .flex_col()
+                .rounded(px(COMBO_POPUP_RADIUS as f32))
+                .bg(p.window().to_hsla())
+                .border_1()
+                .border_color(p.frame_border().to_hsla())
+                .shadow(vec![combo_popup_shadow()])
+                .children(rows)
+        });
+
+        div()
+            .id(child_id(&self.id, "root"))
+            .relative()
+            .w(px(self.width as f32))
+            .h(h)
+            .child(field)
+            .children(popup)
+    }
+}
+
+/// 弹层阴影（近似 DComboBox 弹出容器的窗口阴影）。
+pub fn combo_popup_shadow() -> gpui_kit::BoxShadow {
+    gpui_kit::BoxShadow {
+        color: DtkColor::rgba(0.0, 0.0, 0.0, 0.18).to_hsla(),
+        offset: point(px(0.), px(4.)),
+        blur_radius: px(12.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(items: &[&str]) -> ComboBoxModel {
+        ComboBoxModel::new(items.to_vec())
+    }
+
+    #[test]
+    fn combobox_selection_and_text() {
+        let mut s = model(&["一", "二", "三"]);
+        assert_eq!(s.items().len(), 3);
+        assert_eq!(s.selected_index(), 0);
+        assert_eq!(s.selected_text().as_ref(), "一");
+        assert!(s.select(2));
+        assert_eq!(s.selected_text().as_ref(), "三");
+        assert!(!s.select(2), "重复选中不应产生变化");
+        assert!(!s.select(3), "越界选中必须拒绝");
+        assert_eq!(s.selected_index(), 2);
+    }
+
+    #[test]
+    fn combobox_open_close_and_highlight() {
+        let mut s = model(&["一", "二", "三"]);
+        assert!(s.set_open(true));
+        assert!(s.is_open());
+        assert_eq!(s.highlight(), Some(0));
+        assert!(s.move_highlight(1));
+        assert_eq!(s.highlight(), Some(1));
+        assert!(s.accept_highlight());
+        assert_eq!(s.selected_index(), 1);
+        assert!(!s.is_open());
+        assert_eq!(s.highlight(), None);
+    }
+
+    #[test]
+    fn combobox_empty_cannot_open() {
+        let mut s = model(&[]);
+        assert!(!s.set_open(true));
+        assert!(!s.is_open());
+        assert!(!s.move_highlight(1));
+        assert!(!s.accept_highlight());
+        assert_eq!(s.selected_text().as_ref(), "");
+    }
+
+    #[test]
+    fn combobox_keyboard_closed_changes_selection() {
+        let mut s = model(&["一", "二", "三"]);
+        assert!(s.handle_key("down"));
+        assert_eq!(s.selected_index(), 1);
+        assert!(s.handle_key("end"));
+        assert_eq!(s.selected_index(), 2);
+        // 关闭态下移循环回第 0 项。
+        assert!(s.handle_key("down"));
+        assert_eq!(s.selected_index(), 0);
+        assert!(s.handle_key("up"));
+        assert_eq!(s.selected_index(), 2);
+        assert!(s.handle_key("home"));
+        assert_eq!(s.selected_index(), 0);
+    }
+
+    #[test]
+    fn combobox_keyboard_open_confirm_and_escape() {
+        let mut s = model(&["一", "二", "三"]);
+        assert!(s.handle_key("space"));
+        assert!(s.is_open());
+        assert_eq!(s.highlight(), Some(0));
+        assert!(s.handle_key("down"));
+        assert_eq!(s.highlight(), Some(1));
+        // Escape：关闭且不改变选中。
+        assert!(s.handle_key("escape"));
+        assert!(!s.is_open());
+        assert_eq!(s.selected_index(), 0);
+        // Enter 打开后再 Enter 确认高亮项。
+        assert!(s.handle_key("enter"));
+        assert!(s.handle_key("down"));
+        assert!(s.handle_key("enter"));
+        assert_eq!(s.selected_index(), 1);
+        assert!(!s.is_open());
+    }
+
+    #[test]
+    fn combobox_empty_keyboard_is_noop() {
+        let mut s = model(&[]);
+        for key in ["up", "down", "home", "end", "enter", "space", "escape", "f4", "tab"] {
+            assert!(!s.handle_key(key), "空列表键 {key} 不应产生变化");
+        }
+        assert!(!s.is_open());
+        assert_eq!(s.selected_index(), 0);
+    }
+
+    #[test]
+    fn combobox_single_item_open_confirm_and_toggle() {
+        let mut s = model(&["唯一"]);
+        assert!(s.handle_key("enter"));
+        assert!(s.is_open());
+        assert_eq!(s.highlight(), Some(0));
+        // 单项：上下移动回到原位，不算变化。
+        assert!(!s.handle_key("up"));
+        assert!(!s.handle_key("down"));
+        // 打开态 Enter 确认（同项）也应关闭并报告变化。
+        assert!(s.handle_key("enter"));
+        assert!(!s.is_open());
+        assert_eq!(s.selected_index(), 0);
+        // F4 开合；关闭态 Escape 是 no-op。
+        assert!(s.handle_key("f4"));
+        assert!(s.is_open());
+        assert!(s.handle_key("escape"));
+        assert!(!s.is_open());
+        assert!(!s.handle_key("escape"));
+    }
+
+    #[test]
+    fn combobox_open_set_items_tracks_highlight() {
+        let mut s = model(&["一", "二", "三"]);
+        assert!(s.select(2));
+        assert!(s.set_open(true));
+        assert_eq!(s.highlight(), Some(2));
+        // 列表变短：选中钳到末项，打开态高亮跟随。
+        assert!(s.set_items(vec!["甲", "乙"]));
+        assert_eq!(s.selected_index(), 1);
+        assert_eq!(s.highlight(), Some(1));
+        assert!(s.is_open());
+        // 相同列表不扰动打开态/高亮。
+        assert!(!s.set_items(vec!["甲", "乙"]));
+        assert!(s.is_open());
+        assert_eq!(s.highlight(), Some(1));
+    }
+
+    #[test]
+    fn combobox_select_same_item_while_open_closes() {
+        let mut s = model(&["一", "二"]);
+        assert!(s.set_open(true));
+        assert!(s.select(0), "打开态确认同项也应关闭并报告变化");
+        assert!(!s.is_open());
+        assert_eq!(s.highlight(), None);
+    }
+
+    #[test]
+    fn combobox_set_items_clamps_and_closes_on_empty() {
+        let mut s = model(&["一", "二"]);
+        s.select(1);
+        assert!(s.set_items(vec!["甲"]));
+        assert_eq!(s.selected_index(), 0);
+        assert!(s.set_items(Vec::<&str>::new()));
+        assert!(s.items().is_empty());
+        assert_eq!(s.selected_text().as_ref(), "");
+        assert!(!s.is_open());
+    }
+}

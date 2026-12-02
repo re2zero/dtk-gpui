@@ -602,6 +602,11 @@ impl DtkIcon {
         self
     }
 
+    /// 当前图标查找名（DCI/XDG 资源名；a11y 标签回退用）。
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// 当前图标渲染尺寸（getter；builder 同名方法为 [`Self::size`]）。
     pub fn icon_size(&self) -> Pixels {
         self.size

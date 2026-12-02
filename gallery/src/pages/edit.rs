@@ -2,6 +2,7 @@
 
 use crate::prelude::*;
 use crate::app::Gallery;
+use widgets::a11y;
 
 /// Edit 页：输入族 6 件陈列（T11）。
 pub(crate) fn build_edit_page(
@@ -25,24 +26,65 @@ pub(crate) fn build_edit_page(
     };
 
     let row_line = cell(
-        line_edit(&g.line_state, cx).into_any_element(),
+        widgets::line_edit_with(
+            &g.line_state,
+            "edit-line",
+            a11y::label(a11y::KEY_INPUT_TEXT),
+            cx,
+        )
+        .into_any_element(),
         "DLineEdit",
     );
     let row_password = cell(
-        password_edit(&g.password_state, &g.password_echo, cx).into_any_element(),
+        widgets::password_edit_with(
+            &g.password_state,
+            &g.password_echo,
+            "edit-password",
+            a11y::label(a11y::KEY_INPUT_PASSWORD),
+            cx,
+        )
+        .into_any_element(),
         "DPasswordEdit（眼钮切换显隐）",
     );
     let row_search = cell(
-        search_edit(&g.search_state, cx).into_any_element(),
+        widgets::search_edit_with(
+            &g.search_state,
+            "edit-search",
+            a11y::label(a11y::KEY_INPUT_SEARCH),
+            cx,
+        )
+        .into_any_element(),
         "DSearchEdit",
     );
     let row_chooser = cell(
-        file_chooser_edit("chooser", &g.chooser_state, cx, noop).into_any_element(),
+        widgets::file_chooser_edit_with(
+            "chooser",
+            a11y::label(a11y::KEY_INPUT_FILE),
+            &g.chooser_state,
+            cx,
+            noop,
+        )
+        .into_any_element(),
         "DFileChooserEdit",
     );
-    let row_spin = cell(spin_box(&g.spin_state, cx).into_any_element(), "DSpinBox");
+    let row_spin = cell(
+        widgets::spin_box_with(&g.spin_state, a11y::label(a11y::KEY_INPUT_SPIN), cx)
+            .into_any_element(),
+        "DSpinBox",
+    );
     let row_text = cell(
-        div().h(px(96.)).child(gpui_kit::Styled::h(text_edit(&g.text_state, cx), px(96.))).into_any_element(),
+        div()
+            .h(px(96.))
+            .child(gpui_kit::Styled::h(
+                widgets::text_edit_with(
+                    &g.text_state,
+                    "edit-text",
+                    a11y::label(a11y::KEY_INPUT_TEXTAREA),
+                    cx,
+                ),
+                px(96.),
+            ))
+            .into_any_element(),
         "DTextEdit",
     );
 

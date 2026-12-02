@@ -39,8 +39,9 @@ use theme::palette::Palette;
 use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 
-use crate::buttons::frame_radius_for;
-use crate::inputs::{line_edit, line_edit_height_for, spin_box};
+use crate::a11y::{self, A11yExt as _};
+use crate::buttons::{child_id, frame_radius_for};
+use crate::inputs::{line_edit_height_for, line_edit_with, spin_box_with};
 
 // ---------------------------------------------------------------------------
 // 规格常量与真值纯函数
@@ -330,14 +331,23 @@ impl RenderOnce for AlertControl {
             .unwrap_or_else(|| line_edit_height_for(cx));
         let gap = alert_message_gap_for(mode);
         let max_width = self.target_width.map(alert_message_max_width);
+        let id = self.id.clone();
 
-        let mut root = div().id(self.id).relative().w_full();
+        let mut root = div()
+            .id(self.id)
+            .a11y_role(a11y::Role::Group)
+            .a11y_id(a11y::id("alert", &id.to_string()))
+            .relative()
+            .w_full();
         if let Some(target) = self.target {
             root = root.child(target);
         }
         if let Some(message) = alert.message.clone() {
             let radius = alert_tooltip_radius_for(mode);
             let card = div()
+                .id(child_id(&id, "message"))
+                .a11y_role(a11y::Role::Tooltip)
+                .a11y_label(message.clone())
                 .absolute()
                 .top(px((height + gap) as f32))
                 .when_some(max_width, |d, w| d.max_w(px(w as f32)))
@@ -383,11 +393,17 @@ pub fn alert_line_edit(
     cx: &App,
 ) -> impl IntoElement {
     let mode = cx.dtk_theme().size_mode();
-    let mut input = line_edit(state, cx);
+    let element_id: ElementId = id.into();
+    let mut input = line_edit_with(
+        state,
+        element_id.to_string(),
+        a11y::label(a11y::KEY_INPUT_TEXT),
+        cx,
+    );
     if alert.read(cx).alert {
         input = input.bg(alert_background(cx.dtk_palette()).to_hsla());
     }
-    AlertControl::new(id, alert)
+    AlertControl::new(element_id, alert)
         .target_height(line_edit_height_for(cx))
         .target_width(width)
         .target(input)
@@ -404,7 +420,7 @@ pub fn alert_spin_box(
     cx: &App,
 ) -> impl IntoElement {
     let mode = cx.dtk_theme().size_mode();
-    let mut input = spin_box(state, cx);
+    let mut input = spin_box_with(state, a11y::label(a11y::KEY_INPUT_SPIN), cx);
     if alert.read(cx).alert {
         input = input.bg(alert_background(cx.dtk_palette()).to_hsla());
     }

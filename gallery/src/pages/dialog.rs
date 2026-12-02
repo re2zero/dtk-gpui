@@ -2,6 +2,7 @@
 
 use crate::prelude::*;
 use crate::app::Gallery;
+use widgets::a11y;
 
 /// T26 许可演示数据（与 oracle 相同的三组件；正文为节选，便于滚动演示）。
 pub(crate) fn demo_license_info() -> LicenseInfo {
@@ -59,7 +60,13 @@ pub(crate) fn build_dialog_page(
         .icon(DtkIcon::from_theme("dialog-warning"))
         .title("还原当前系统需要管理员权限")
         .content_gap(10.0)
-        .content(password_edit(&g.password_state, &g.password_echo, cx))
+        .content(widgets::password_edit_with(
+            &g.password_state,
+            &g.password_echo,
+            "dialog-password",
+            a11y::label(a11y::KEY_INPUT_PASSWORD),
+            cx,
+        ))
         .button(DialogButton::new("dialog-restore-cancel", "取消"))
         .button(DialogButton::recommend("dialog-restore-ok", "授权").default_button())
         .into_any_element();

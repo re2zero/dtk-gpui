@@ -33,6 +33,7 @@ fi
 run "gate-platform"                   bash scripts/gate-platform.sh
 run "gate-icons"                      bash scripts/gate-icons.sh
 run "gate-i18n"                       bash scripts/gate-i18n.sh
+run "gate-a11y"                       bash scripts/gate-a11y.sh
 run "gate-perf"                       bash scripts/gate-perf.sh
 
 echo "=================================================="

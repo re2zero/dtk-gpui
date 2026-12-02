@@ -33,7 +33,13 @@ use theme::state::SizeMode;
 use theme::ActiveDtkTheme;
 use theme::font::DtkThemeFontExt;
 
+use crate::a11y;
 use crate::buttons::{child_id, resolve_button_colors, BrushState, ButtonKind};
+
+/// 旧调用点的缺省 a11y 名：输入实体 id（`*_with` 会再补 `dtk.<kind>.` 前缀）。
+fn default_a11y_name<T: 'static>(state: &Entity<T>) -> SharedString {
+    state.entity_id().to_string().into()
+}
 
 /// 眼钮显示态图标（DTK SP_ShowPassword → findQIcon("password_show")，本机近似）。
 pub const ICON_PASSWORD_SHOW: &str = "visibility";
@@ -276,11 +282,32 @@ fn input_fill(cx: &App) -> gpui_kit::Hsla {
 }
 
 /// `DLineEdit`：DTK 单行输入（高 24/36，圆角/配色走 DTK 主题映射）。
+///
+/// 旧调用点（dialogs.rs 等）无 id 参数：a11y 用实体 id + 通用「文本输入框」文案。
 pub fn line_edit(state: &Entity<InputState>, cx: &App) -> Input {
+    line_edit_with(
+        state,
+        default_a11y_name(state),
+        a11y::label(a11y::KEY_INPUT_TEXT),
+        cx,
+    )
+}
+
+/// 带 a11y 标识的行编辑（T3）：`id` 是语义短名（函数补 `dtk.line_edit.` 前缀），
+/// `label` 为可访问名。
+pub fn line_edit_with(
+    state: &Entity<InputState>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Input {
     let h = line_edit_height_for(cx);
     // 注意：Input 自带同名 inherent `h()`（多行专用），必须走 Styled::h 才能
     // 覆盖 gpui-kit 默认 input_h(Size::Medium)=32，否则紧凑 24 不生效。
-    gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx))
+    gpui_kit::Styled::h(Input::new(state), px(h as f32))
+        .bg(input_fill(cx))
+        .accessibility_id(a11y::id("line_edit", &id.into()))
+        .aria_label(label)
 }
 
 /// 新建显隐状态句柄（初始密文）。调用方持有（Gallery 等保留实体）。
@@ -309,6 +336,23 @@ pub fn password_edit(
     echo: &Rc<Cell<EchoMode>>,
     cx: &App,
 ) -> gpui_kit::AnyElement {
+    password_edit_with(
+        state,
+        echo,
+        default_a11y_name(state),
+        a11y::label(a11y::KEY_INPUT_PASSWORD),
+        cx,
+    )
+}
+
+/// 带 a11y 标识的密码输入（T3）。`id` 是语义短名（函数补 `dtk.password.` 前缀）。
+pub fn password_edit_with(
+    state: &Entity<InputState>,
+    echo: &Rc<Cell<EchoMode>>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> gpui_kit::AnyElement {
     let h = line_edit_height_for(cx);
     let eye = PasswordEyeButton {
         id: ElementId::named_usize("dtk-password-eye", 0),
@@ -320,16 +364,39 @@ pub fn password_edit(
         .items_center()
         .gap(px(10.0)) // T38 探针：填充 270 + 缝 10 + 钮 40
         .h(px(h as f32))
-        .child(gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx)).flex_1())
+        .child(
+            gpui_kit::Styled::h(Input::new(state), px(h as f32))
+                .bg(input_fill(cx))
+                .accessibility_id(a11y::id("password", &id.into()))
+                .aria_label(label)
+                .flex_1(),
+        )
         .child(eye.into_any_element())
         .into_any_element()
 }
 
 /// `DSearchEdit`：搜索输入——search 前缀图标 + 可清除。
 pub fn search_edit(state: &Entity<InputState>, cx: &App) -> Input {
+    search_edit_with(
+        state,
+        default_a11y_name(state),
+        a11y::label(a11y::KEY_INPUT_SEARCH),
+        cx,
+    )
+}
+
+/// 带 a11y 标识的搜索输入（T3）：`id` 为语义短名（补 `dtk.search.` 前缀）。
+pub fn search_edit_with(
+    state: &Entity<InputState>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Input {
     let h = line_edit_height_for(cx);
     gpui_kit::Styled::h(Input::new(state), px(h as f32))
         .bg(input_fill(cx))
+        .accessibility_id(a11y::id("search", &id.into()))
+        .aria_label(label)
         .cleanable(true)
         .prefix(
             div()
@@ -349,15 +416,41 @@ pub fn file_chooser_edit(
     cx: &App,
     on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui_kit::AnyElement {
+    file_chooser_edit_with(
+        id,
+        a11y::label(a11y::KEY_INPUT_FILE),
+        state,
+        cx,
+        on_choose,
+    )
+}
+
+/// 带 a11y 名的文件选择输入（T3）：a11y id 由元素 id 派生
+/// （`dtk.file_chooser.<element-id>`），与侧钮 keyed 状态同源。
+pub fn file_chooser_edit_with(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    state: &Entity<InputState>,
+    cx: &App,
+    on_choose: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui_kit::AnyElement {
     let h = line_edit_height_for(cx);
-    let btn = SuggestSideButton::new(child_id(&id.into(), "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
+    let element_id: ElementId = id.into();
+    let a11y_id = a11y::id("file_chooser", &element_id.to_string());
+    let btn = SuggestSideButton::new(child_id(&element_id, "chooser"), DtkIcon::from_theme(ICON_FOLDER_OPEN))
         .on_click(on_choose);
     div()
         .flex()
         .items_center()
         .gap(px(10.0))
         .h(px(h as f32))
-        .child(gpui_kit::Styled::h(Input::new(state), px(h as f32)).bg(input_fill(cx)).flex_1())
+        .child(
+            gpui_kit::Styled::h(Input::new(state), px(h as f32))
+                .bg(input_fill(cx))
+                .accessibility_id(a11y_id)
+                .aria_label(label)
+                .flex_1(),
+        )
         .child(btn.into_any_element())
         .into_any_element()
 }
@@ -378,14 +471,49 @@ pub fn spin_box_height_for(cx: &App) -> f64 {
 /// 无法重排（读写内核数值也无公开 API），此处仅对齐高度/底色/聚焦描边，
 /// 按钮排布留待上游支持或 fork（见 known-issues）。
 pub fn spin_box(state: &Entity<InputState>, cx: &App) -> NumberInput {
+    spin_box_with(state, a11y::label(a11y::KEY_INPUT_SPIN), cx)
+}
+
+/// 带可访问名的数字输入（T3）。
+///
+/// 上游 gpui-kit `NumberInput` 只提供 `accessibility_label`，没有
+/// `accessibility_id`（T3 审计结论，见 `.relay/PLAN.md`）；id 缺口按上游限制
+/// 记录，T4 静态门禁对 `spin_box` 家族只要求 label。
+pub fn spin_box_with(
+    state: &Entity<InputState>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> NumberInput {
     let h = spin_box_height_for(cx);
-    NumberInput::new(state).stepper(true).h(px(h as f32)).bg(input_fill(cx))
+    NumberInput::new(state)
+        .stepper(true)
+        .h(px(h as f32))
+        .bg(input_fill(cx))
+        .accessibility_label(label)
 }
 
 /// `DTextEdit`：多行文本（DTK 高度交给调用方布局，auto-grow 由 Textarea 承担）。
 /// 底色 = Button（T38 探针：DTextEdit 未聚焦填充与单行一致，非 Base 白）。
 pub fn text_edit(state: &Entity<TextareaState>, cx: &App) -> Textarea {
-    Textarea::new(state).bg(input_fill(cx))
+    text_edit_with(
+        state,
+        default_a11y_name(state),
+        a11y::label(a11y::KEY_INPUT_TEXTAREA),
+        cx,
+    )
+}
+
+/// 带 a11y 标识的多行文本（T3）：`id` 为语义短名（补 `dtk.text_edit.` 前缀）。
+pub fn text_edit_with(
+    state: &Entity<TextareaState>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Textarea {
+    Textarea::new(state)
+        .bg(input_fill(cx))
+        .accessibility_id(a11y::id("text_edit", &id.into()))
+        .aria_label(label)
 }
 
 // ---------------------------------------------------------------------------

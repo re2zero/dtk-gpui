@@ -2,6 +2,7 @@
 
 use crate::prelude::*;
 use crate::app::Gallery;
+use widgets::a11y;
 
 /// Qt collections 对应页的占位（控件本体 T10+ 接入）。
 /// SizeMode 页：`DSizeModeHelper` 全表、紧凑/普通实时切换与 HiDPI 取整。
@@ -293,7 +294,12 @@ pub(crate) fn build_sizemode_page(
                 .flex()
                 .flex_col()
                 .items_center()
-                .child(div().w(px(220.)).child(line_edit(&g.line_state, cx)))
+                .child(div().w(px(220.)).child(widgets::line_edit_with(
+                    &g.line_state,
+                    "sizemode-line",
+                    a11y::label(a11y::KEY_INPUT_TEXT),
+                    cx,
+                )))
                 .child(caption(format!("{} 高", num(edit_h)))),
         );
 

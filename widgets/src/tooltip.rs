@@ -47,6 +47,8 @@ use gpui_kit::{
 use theme::color::DtkColor;
 use theme::ActiveDtkTheme;
 
+use crate::a11y::{self, A11yExt as _};
+use crate::motion::Presence;
 use crate::sizemode::tooltip_frame_radius;
 use theme::SizeMode;
 
@@ -868,6 +870,7 @@ impl RenderOnce for ToolTip {
         let bleed = TOOLTIP_SHADOW_BLEED;
         let background = p.window();
         let border = DtkColor::from_rgba8(0, 0, 0, ARROW_BORDER_ALPHA_EFFECTIVE);
+        let a11y_label = self.text.clone();
         // 卡片本体：画布负责底/描边/阴影，文本层只负责排版。
         let card = div()
             .relative()
@@ -890,7 +893,13 @@ impl RenderOnce for ToolTip {
             )
             .child(self.text);
         // 预留阴影区域，避免路径阴影被元素 content mask 裁掉。
-        div().p(px(bleed as f32)).child(card)
+        div()
+            .id(ElementId::from("dtk-tooltip"))
+            .a11y_role(a11y::Role::Tooltip)
+            .a11y_id(a11y::id("tooltip", "popup"))
+            .a11y_label(a11y_label)
+            .p(px(bleed as f32))
+            .child(card)
     }
 }
 
@@ -1086,6 +1095,8 @@ impl RenderOnce for HoverToolTip {
         let delay = self.delay_ms;
         // Qt 把 tooltip 放在光标下方 23px；实机（按钮中心悬停）卡片顶 = 按钮底 + 9。
         let top = self.target_height + 9.0 - TOOLTIP_SHADOW_BLEED;
+        // Presence：显示淡入；隐藏时先播退场再卸载（reduce_motion 下瞬时）。
+        let presence_id = ElementId::from((self.id.clone(), SharedString::from("tooltip-presence")));
 
         div()
             .id(self.id)
@@ -1098,15 +1109,15 @@ impl RenderOnce for HoverToolTip {
                 }
             })
             .child(self.target)
-            .when(visible, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(top.max(0.0) as f32))
-                        .child(ToolTip::new(self.text.clone())),
-                )
-            })
+            .child(Presence::new(
+                presence_id,
+                visible,
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(top.max(0.0) as f32))
+                    .child(ToolTip::new(self.text.clone())),
+            ))
     }
 }
 

@@ -8,9 +8,11 @@ mod flags;
 // i18n! 须在 crate root 展开（生成 _rust_i18n_t 后端）；目录 widgets/locales/。
 rust_i18n::i18n!("locales", fallback = "en");
 
+pub mod a11y;
 pub mod about;
 pub mod alert;
 pub mod buttons;
+pub mod combobox;
 pub mod dialogs;
 pub mod drawer;
 pub mod edits;
@@ -21,9 +23,11 @@ pub mod i18n;
 pub mod imageviewer;
 pub mod inputs;
 pub mod listview;
+pub mod motion;
 pub mod platform_paths;
 pub mod progress;
 pub mod scrollbar;
+pub mod segmented;
 pub mod selectors;
 pub mod sizemode;
 pub mod tabbar;
@@ -32,6 +36,15 @@ pub mod treeview;
 pub mod window;
 #[cfg(target_os = "linux")]
 pub mod window_shape;
+
+// a11y 语义层（M12）：控件用 `A11yExt` 统一设置 role/id/label。
+pub use a11y::A11yExt;
+
+// 动效语义组件（M13）：presence / selection_indicator / animated_number / collapse。
+pub use motion::{
+    AnimatedNumber, Collapse, IndicatorRect, Presence, PresenceState, SelectionIndicator,
+    collapse_height, format_number, format_percent, lerp_rect, rect_for_selected,
+};
 
 // ABOUT_*_TIP 已 deprecated（T19 key 化）；兼容期保留 re-export。
 #[allow(deprecated)]
@@ -117,10 +130,11 @@ pub use edits::{
     KEY_SEQUENCE_HINT_FONT_SIZE, KEY_SEQUENCE_LINE_HEIGHT, KEY_SEQUENCE_MAX_KEYS,
 };
 pub use inputs::{
-    EchoMode, FileDialogMode, SpinBoxLogic, SuggestSideButton, file_chooser_edit, line_edit,
-    line_edit_height_for, new_echo, password_edit, search_edit, side_button_width_for, spin_box,
-    sync_password_masked, text_edit, ICON_FOLDER_OPEN, ICON_PASSWORD_HIDE, ICON_PASSWORD_SHOW,
-    ICON_SEARCH, SEARCH_ICON_EDITING_X,
+    EchoMode, FileDialogMode, SpinBoxLogic, SuggestSideButton, file_chooser_edit,
+    file_chooser_edit_with, line_edit, line_edit_height_for, line_edit_with, new_echo,
+    password_edit, password_edit_with, search_edit, search_edit_with, side_button_width_for,
+    spin_box, spin_box_with, sync_password_masked, text_edit, text_edit_with, ICON_FOLDER_OPEN,
+    ICON_PASSWORD_HIDE, ICON_PASSWORD_SHOW, ICON_SEARCH, SEARCH_ICON_EDITING_X,
 };
 pub use effects::{
     CircleProgress, TickDirection, TickEffect, WaterProgressState, circle_chunk_sweep_deg,
@@ -178,6 +192,15 @@ pub use buttons::{
     button_box_alphas, button_minimized_size_for, button_geometry, disabled_color,
     frame_radius_for, generated_brush, resolve_button_colors,
 };
+pub use combobox::{
+    COMBO_ARROW_WIDTH, COMBO_DEFAULT_WIDTH, COMBO_ITEM_HEIGHT, COMBO_MAX_VISIBLE_ITEMS,
+    COMBO_POPUP_GAP, COMBO_POPUP_PADDING, COMBO_POPUP_RADIUS, COMBO_TEXT_LEFT, COMBO_TEXT_RIGHT,
+    ComboBox, ComboBoxModel, ComboBoxState, combo_popup_shadow,
+};
+pub use segmented::{
+    SEGMENT_GAP, SEGMENT_HEIGHT, SEGMENT_MIN_WIDTH, SEGMENT_RADIUS, SEGMENT_TEXT_PADDING,
+    SegmentedControl, SegmentedControlState, SegmentedModel,
+};
 pub use treeview::{
     BackgroundGroup, ChevronDir, FlatRow, GroupBox, HeaderView, SortIndicator, TreeNode, TreeView,
     TreeViewState, GROUPBOX_LABEL_HEIGHT, GROUPBOX_LABEL_X, GROUPBOX_RADIUS, HEADER_ARROW_MARGIN,
@@ -207,12 +230,15 @@ pub use tabbar::{
     tab_index_at, tab_insert_index, tab_mask_color, tab_paint_rect, tab_width,
 };
 pub use imageviewer::{
-    FitMode, ImageRect, ImageViewer, ImageViewerState, CROP_MASK_ALPHA, MAX_SCALE_FACTOR,
+    FitMode, GifAnimation, ImageRect, ImageViewer, ImageViewerState, CROP_MASK_ALPHA,
+    GIF_MAX_DELAY_MS, GIF_MIN_DELAY_MS, GIF_ZERO_DELAY_MS, MAX_SCALE_FACTOR,
     MIN_SCALE_FACTOR, VIEWER_DEFAULT_HEIGHT, VIEWER_DEFAULT_WIDTH, WHEEL_ANGLE_DIVISOR,
     WHEEL_ANGLE_PER_LINE, WHEEL_ANGLE_PER_NOTCH, WHEEL_ZOOM_BASE, auto_fit_is_widget,
     clamp_pan, clamp_scale,
-    crop_pixels, display_rect, effective_scale, fit_scale, next_rotation, normalize_crop_rect,
-    lines_to_angle, resize_nearest, rotated_dims, snap_origin, wheel_zoom_factor, zoom_pan,
+    crop_pixels, decode_gif, display_rect, effective_scale, fit_scale, next_rotation,
+    normalize_crop_rect,
+    lines_to_angle, resize_nearest, rotated_dims, snap_origin, start_gif_animation,
+    stop_gif_animation, sync_gif_playing, wheel_zoom_factor, zoom_pan,
     zoom_pan_from_rect,
 };
 pub use tooltip::{

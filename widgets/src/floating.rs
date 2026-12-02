@@ -57,6 +57,7 @@ use theme::palette::Palette;
 use theme::state::SizeMode;
 
 use crate::buttons::{PushButton, child_id};
+use crate::motion::collapse_height;
 use crate::tabbar::measure_text_width;
 
 // ---------------------------------------------------------------------------
@@ -949,10 +950,10 @@ impl RenderOnce for MessageCard {
 }
 
 /// OutCubic：`1 − (1 − t)³`（QEasingCurve::OutCubic）。
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let inv = 1.0 - t;
-    1.0 - inv * inv * inv
-}
+///
+/// M13 起统一由 [`crate::motion::ease_out_cubic`] 提供；这里 re-export 保持
+/// `widgets::ease_out_cubic` 路径兼容。
+pub use crate::motion::ease_out_cubic;
 
 /// `DMessageManager` 的消息层：铺满父级（父级需 `relative`），底部对齐；
 /// 旧消息在下、新消息在上（QBoxLayout::BottomToTop）。
@@ -1008,9 +1009,10 @@ impl RenderOnce for MessageManager {
                 column = column.child(card);
                 continue;
             }
-            // 滑入/滑出：400ms OutCubic，宽高 0↔目标 + opacity 0↔1。
+            // 滑入/滑出：400ms OutCubic（DTK 真值），宽高 0↔目标 + opacity 0↔1。
             // 源码为父底中心 0×0 起点的快照缩放；gpui 无 transform，
             // 用 flex 居中的宽高动画 + 裁切近似（中心/底边不动）。
+            // 宽高插值复用 motion 的 collapse 数学（与 M13 动效语义同源）。
             let leaving = entry.leaving;
             let anim_id = child_id(
                 &manager_id,
@@ -1028,10 +1030,10 @@ impl RenderOnce for MessageManager {
                         Animation::new(Duration::from_millis(MESSAGE_ANIMATION_MS))
                             .with_easing(ease_out_cubic),
                         move |el, t| {
-                            let t = if leaving { 1.0 - t } else { t };
-                            el.w(px((width * t as f64) as f32))
-                                .h(px((height * t as f64) as f32))
-                                .opacity(t)
+                            let progress = if leaving { 1.0 - t } else { t };
+                            el.w(px(collapse_height(width as f32, progress)))
+                                .h(px(collapse_height(height as f32, progress)))
+                                .opacity(progress)
                         },
                     )
                     .child(
