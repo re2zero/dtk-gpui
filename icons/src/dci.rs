@@ -512,26 +512,22 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_and_version() {
-        // 只需要一份真实 DCI 字节做翻转实验：用内嵌资产（任何机器都有，不依赖 bloom）。
-        let mut raw = crate::bundled_icons()
-            .iter()
-            .find(|a| a.bytes.starts_with(b"DCI"))
-            .expect("内嵌资产必含 .dci")
-            .bytes
-            .to_vec();
+        // 内嵌集自 2026-12-03 起全部是 SVG（Material Symbols），不再提供真实
+        // DCI 样本；这里用最小 8 字节 DCI 头做翻转实验（版本号在 offset 4）。
+        let mut raw = [b'D', b'C', b'I', 0, 1, 0, 0, 0];
         assert_eq!(
             DciFile::from_bytes(b"NOPE".to_vec()).unwrap_err(),
             DciError::Truncated { expected: 8, actual: 4 }
         );
         raw[0] = b'X';
         assert!(matches!(
-            DciFile::from_bytes(raw.clone()),
+            DciFile::from_bytes(raw.to_vec()),
             Err(DciError::BadMagic(_))
         ));
         raw[0] = b'D';
         raw[4] = 2;
         assert_eq!(
-            DciFile::from_bytes(raw).unwrap_err(),
+            DciFile::from_bytes(raw.to_vec()).unwrap_err(),
             DciError::UnsupportedVersion(2)
         );
     }

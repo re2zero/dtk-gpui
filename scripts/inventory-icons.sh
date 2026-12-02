@@ -14,6 +14,15 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+# 2026-12-03：内嵌集已从 bloom(GPL-2+) 整体替换为 Material Symbols(Apache-2.0)。
+# 本脚本仍按系统 bloom 做审计；当前 manifest 已是 Apache-2.0 时默认拒绝覆盖，
+# 确需恢复 bloom 审计时显式传 --bloom。
+if [[ "${1:-}" != "--bloom" ]] && grep -q '"license": "Apache-2.0"' icons/assets/MANIFEST.json 2>/dev/null; then
+    echo "inventory-icons: 当前 MANIFEST 是 Apache-2.0（Material Symbols），拒绝用 bloom 覆盖；如确需重跑加 --bloom" >&2
+    exit 2
+fi
+
 mkdir -p docs icons/assets
 
 python3 - <<'PYEOF'

@@ -992,19 +992,25 @@ mod tests {
     #[test]
     fn resolution_chain_runtime_bundled_then_system() {
         // T11 优先级链：运行时注册 > 内嵌 builtin > 系统（默认关）。
-        // "search" 内嵌为 XDG SVG（bloom XDG 侧同名，DCI 缺）。
+        // 内嵌集自 2026-12-03 起统一为 Material Symbols SVG。
         let r = ResolvedIcon::resolve("search", "bloom", 16).expect("search 必须可解析");
         assert!(matches!(r, ResolvedIcon::Svg { .. }));
-        // "folder" 内嵌为 DCI 字节（不再走系统路径）。
+        // "folder" 内嵌为 SVG 字节（不再走系统路径）。
         let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
-        assert!(matches!(r, ResolvedIcon::DciBytes { .. }));
+        let ResolvedIcon::Svg { path, .. } = &r else {
+            panic!("folder 应命中内嵌 SVG");
+        };
+        assert!(path.to_string_lossy().contains("bundled"), "{path:?}");
         // 运行时注册覆盖内嵌同名项；注销后内嵌接管。
         crate::register_icon("folder", IconFormat::Svg, b"<svg/>".to_vec().into()).unwrap();
         let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
-        assert!(matches!(r, ResolvedIcon::Svg { .. }));
+        let ResolvedIcon::Svg { path, .. } = &r else {
+            panic!("folder 应命中运行时注册");
+        };
+        assert!(path.to_string_lossy().contains("runtime"), "{path:?}");
         crate::unregister_icon("folder");
         let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
-        assert!(matches!(r, ResolvedIcon::DciBytes { .. }));
+        assert!(matches!(r, ResolvedIcon::Svg { .. }));
         // 未内嵌 + 系统链默认关 → None（渲染空盒子，warn_once 去重）。
         assert!(ResolvedIcon::resolve("zz-not-bundled-anywhere", "bloom", 16).is_none());
     }
