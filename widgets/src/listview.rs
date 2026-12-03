@@ -434,7 +434,7 @@ impl RenderOnce for ListView {
                     .w(px(width as f32))
                     .h(px(view_h as f32))
                     .overflow_hidden()
-                    .on_scroll_wheel(move |event, _window, cx| {
+                    .on_scroll(move |event, _window, cx| {
                         let dy = match event.delta {
                             gpui_kit::ScrollDelta::Pixels(pt) => f64::from(pt.y),
                             gpui_kit::ScrollDelta::Lines(lines) => f64::from(lines.y) * 40.0,

@@ -1088,7 +1088,6 @@ impl RenderOnce for InputDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inputs::line_edit_height_for;
     use theme::palette::standard_palette;
 
     fn palette(dark: bool) -> Palette {

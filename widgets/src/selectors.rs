@@ -26,9 +26,8 @@ use gpui_kit::component::slider::SliderState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, fill, point, px, quad, App, BorderStyle, Bounds, Context, Corners, DragMoveEvent,
-    Edges, ElementId, Empty, Entity, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, PathBuilder, Pixels, Point, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement as _, Window,
+    Edges, ElementId, Empty, Entity, IntoElement, MouseButton, MouseDownEvent, PathBuilder, Pixels,
+    Point, Render, RenderOnce, SharedString, Window,
 };
 
 use theme::color::{adjust_color, DtkColor};

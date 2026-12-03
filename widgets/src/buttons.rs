@@ -46,8 +46,6 @@ pub(crate) fn child_id(id: &ElementId, name: impl Into<SharedString>) -> Element
 const HOVER_ANI_MS: u64 = 150;
 /// 图标 hover 放大倍数（dstyle.cpp CE_ButtonBoxButtonLabel `hoverScale`）。
 const HOVER_SCALE: f64 = 1.2;
-/// IconButton 面板内缩（dstyle.cpp CircleButton 分支 `adjusted(3, 3, -3, -3)`）。
-const ICON_PANEL_INSET: f64 = 3.0;
 
 // ---------------------------------------------------------------------------
 // generatedBrush 移植（dstyle.cpp L2417 起）
@@ -584,7 +582,7 @@ impl RenderOnce for ToolButton {
         let highlight = p.highlight();
         let bg = |state| generated_brush(p.button(), BrushRole::Button, state, dark, highlight);
         let fg = |state| generated_brush(p.button_text(), BrushRole::ButtonText, state, dark, highlight);
-        let (h, radius, px_pad) = button_geometry(cx);
+        let (_h, radius, px_pad) = button_geometry(cx);
         let (normal_fg, hover_fg, press_fg) =
             (fg(BrushState::Normal), fg(BrushState::Hover), fg(BrushState::Press));
         let (hover_bg, press_bg) = (bg(BrushState::Hover), bg(BrushState::Press));

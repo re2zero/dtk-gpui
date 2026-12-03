@@ -70,7 +70,7 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     canvas, div, img, linear_color_stop, linear_gradient, point, px, AnyElement, App, BoxShadow,
-    CursorStyle, ElementId, IntoElement, MouseButton, MouseMoveEvent, ObjectFit, PathBuilder,
+    CursorStyle, ElementId, IntoElement, MouseButton, MouseMoveEvent, PathBuilder,
     RenderImage, RenderOnce, SharedString, Window,
 };
 use image::ImageDecoder as _;
@@ -333,7 +333,7 @@ pub fn menu_width_for_text_for(mode: SizeMode, text_width: f64) -> f64 {
 
 /// 菜单面板宽度（按项表）：普通项 `文本 + 60`、子菜单项再 `+12`，取最大，
 /// 最后 `max(162)`。
-pub fn menu_width_for_items<'a>(items: impl IntoIterator<Item = (&'a str, bool)>, mut text_width: impl FnMut(&str) -> f64) -> f64 {
+pub fn menu_width_for_items<'a>(items: impl IntoIterator<Item = (&'a str, bool)>, text_width: impl FnMut(&str) -> f64) -> f64 {
     menu_width_for_items_for(SizeMode::Normal, items, text_width)
 }
 

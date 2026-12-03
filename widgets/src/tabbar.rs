@@ -701,7 +701,6 @@ impl RenderOnce for TabBar {
             .iter()
             .map(|t| (t.label.clone(), t.icon.clone()))
             .collect();
-        drop(snapshot);
 
         let radius = frame_radius_for(mode);
         let text_color = p.window_text().to_hsla();

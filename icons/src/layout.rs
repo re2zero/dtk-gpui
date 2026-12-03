@@ -379,7 +379,7 @@ mod tests {
         }
         let ok = has_dci(std::path::Path::new("/usr/share/dsg/icons/bloom"))
             || std::fs::read_dir("/usr/share/icons/bloom")
-                .map(|mut rd| rd.count() > 0)
+                .map(|rd| rd.count() > 0)
                 .unwrap_or(false);
         if !ok {
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
@@ -388,7 +388,7 @@ mod tests {
     }
 
     fn first_system_dci() -> Option<DciFile> {
-        let mut v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
+        let v: Vec<_> = std::fs::read_dir("/usr/share/dsg/icons/bloom")
             .map(|rd| {
                 rd.filter_map(|e| e.ok())
                     .map(|e| e.path())

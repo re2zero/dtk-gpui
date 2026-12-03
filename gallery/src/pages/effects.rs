@@ -3,6 +3,7 @@
 use crate::prelude::*;
 use crate::capture::SCREENSHOT_MODE;
 use crate::app::Gallery;
+use theme::font::DtkThemeFontExt;
 
 /// Effects 页：水波进度 / 圆环进度（可点击）/ 跑马灯（T23）。
 pub(crate) fn build_effects_page(
@@ -116,13 +117,9 @@ pub(crate) fn build_effects_page(
     // Qt 的动画长度 = 内容 widget 的自然宽度（可超出视口，如 MPRIS 长标题）。
     // 文本按 Medium 500 渲染，measure_text_width 用默认字重 → 留 12px 余量。
     const TICK_TEXT: &str = "DTickEffect 跑马灯：内容按 30px/s 循环滚动，两份副本首尾相接。";
-    let tick_len = widgets::measure_text_width(
-        window,
-        TICK_TEXT,
-        widgets::TAB_FONT_FAMILY,
-        14.0,
-    )
-    .ceil()
+    let tick_family = cx.dtk_font().effective_family();
+    let tick_len = widgets::measure_text_width(window, TICK_TEXT, &tick_family, 14.0)
+        .ceil()
         + 20.0
         + 12.0;
     let mut tick = TickEffect::new("tick-demo", move || {

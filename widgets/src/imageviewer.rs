@@ -1205,7 +1205,6 @@ impl RenderOnce for ImageViewer {
         let has_image = snapshot.has_image();
         let can_pan = snapshot.can_pan();
         let rotation = snapshot.rotation;
-        drop(snapshot);
         // 最近邻预缩放（按设备像素尺寸 + 旋转缓存）——Qt 同款采样。
         let render = state.update(cx, |s, _| s.ensure_scaled_image(dev_w, dev_h));
         let draw_w = f64::from(dev_w) / dpr;
@@ -1248,7 +1247,7 @@ impl RenderOnce for ImageViewer {
             .overflow_hidden()
             .bg(p.base().to_hsla())
             .cursor(cursor)
-            .on_scroll_wheel(move |event, _window, cx| {
+            .on_scroll(move |event, _window, cx| {
                 let angle = match event.delta {
                     gpui_kit::ScrollDelta::Pixels(pt) => f64::from(pt.y),
                     gpui_kit::ScrollDelta::Lines(lines) => {

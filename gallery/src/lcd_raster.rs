@@ -330,16 +330,6 @@ fn draw_line_aa(
 mod tests {
     use super::*;
 
-    fn light_style() -> LcdStyle {
-        LcdStyle {
-            bg: [255.0, 255.0, 255.0],
-            fg: [0.0, 0.0, 0.0],
-            fg_alpha: 178.0 / 255.0,
-            light: [230.0, 230.0, 230.0],
-            dark: [227.0, 227.0, 227.0],
-        }
-    }
-
     #[test]
     fn polygon_area_halves_and_full() {
         // 45° 三角形：顶点在像素角上 → 面积 0.5。

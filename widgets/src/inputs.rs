@@ -600,7 +600,7 @@ mod tests {
         // Qt QSpinBox 默认 [0, 99] 步长 1
         let sb = SpinBoxLogic::default();
         assert_eq!((sb.min, sb.max, sb.step), (0, 99, 1));
-        let mut sb = SpinBoxLogic::new().with_range(10, 20);
+        let sb = SpinBoxLogic::new().with_range(10, 20);
         assert_eq!(sb.parse_text(" 15 "), Some(15));
         assert_eq!(sb.parse_text("5"), Some(10)); // 解析即截断
         assert_eq!(sb.parse_text("abc"), None);

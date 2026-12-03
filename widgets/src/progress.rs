@@ -398,8 +398,8 @@ fn paint_progress_fill(
     let r = h / 2.0;
     let end = progress_gradient_color(base);
     let right_cap = round_right || fill_w >= w;
-    let mut paint = |x0: f64, x1: f64, y0: f64, y1: f64, cov: f64, c: DtkColor,
-                     window: &mut Window| {
+    let paint = |x0: f64, x1: f64, y0: f64, y1: f64, cov: f64, c: DtkColor,
+                 window: &mut Window| {
         let color = DtkColor::rgba(c.r, c.g, c.b, c.a * cov);
         window.paint_quad(quad(
             Bounds::new(

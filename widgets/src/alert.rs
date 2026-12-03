@@ -392,7 +392,6 @@ pub fn alert_line_edit(
     width: f64,
     cx: &App,
 ) -> impl IntoElement {
-    let mode = cx.dtk_theme().size_mode();
     let element_id: ElementId = id.into();
     let mut input = line_edit_with(
         state,
@@ -419,7 +418,6 @@ pub fn alert_spin_box(
     width: f64,
     cx: &App,
 ) -> impl IntoElement {
-    let mode = cx.dtk_theme().size_mode();
     let mut input = spin_box_with(state, a11y::label(a11y::KEY_INPUT_SPIN), cx);
     if alert.read(cx).alert {
         input = input.bg(alert_background(cx.dtk_palette()).to_hsla());

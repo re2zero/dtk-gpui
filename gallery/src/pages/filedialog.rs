@@ -323,8 +323,8 @@ pub(crate) fn build_filedialog_page(g: &Gallery, p: &theme::Palette) -> gpui_kit
                             "模式：{} · 侧栏：{}",
                             g.fd_mode.title(),
                             FileSidebarKey::from_index(g.fd_sidebar)
-                                .map(|k| k.label())
-                                .unwrap_or("（自定义目录）")
+                                .map(|k| widgets::i18n::t(k.label_key()))
+                                .unwrap_or_else(|| "（自定义目录）".to_owned())
                         )),
                 )
                 .child(mode_toggle),

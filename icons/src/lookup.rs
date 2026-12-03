@@ -407,13 +407,12 @@ impl DciPaletteKey {
 /// 栅格化图标缓存上限（典型 16–48px 图标 <10MB；超出整表清空，避免无界增长）。
 const MAX_ICON_PIXMAPS: usize = 1024;
 
-/// 全局状态：主题名 + 四级缓存（解析结果 / DCI 图标集 / 文件字节 / 栅格化图标）。
+/// 全局状态：主题名 + 三级缓存（解析结果 / DCI 图标集 / 栅格化图标）。
 pub struct DtkIconState {
     pub theme_light: SharedString,
     pub theme_dark: SharedString,
     resolved: Mutex<HashMap<(String, String, u32), Option<Arc<ResolvedIcon>>>>,
     icon_sets: Mutex<HashMap<PathBuf, Result<Arc<IconSet>, Arc<String>>>>,
-    file_bytes: Mutex<HashMap<PathBuf, Option<Arc<Vec<u8>>>>>,
     pixmaps: Mutex<HashMap<PixmapKey, Option<Arc<RenderImage>>>>,
 }
 
@@ -426,7 +425,6 @@ impl DtkIconState {
             theme_dark: SharedString::from(icon_theme_name(true)),
             resolved: Mutex::new(HashMap::new()),
             icon_sets: Mutex::new(HashMap::new()),
-            file_bytes: Mutex::new(HashMap::new()),
             pixmaps: Mutex::new(HashMap::new()),
         });
     }
@@ -493,14 +491,6 @@ impl DtkIconState {
                     .map(|f| Arc::new(IconSet::from_dci(&f)))
                     .map_err(|e: DciError| Arc::new(e.to_string()))
             })
-            .clone()
-    }
-
-    fn bytes(&self, path: &Path) -> Option<Arc<Vec<u8>>> {
-        let mut cache = self.file_bytes.lock().unwrap();
-        cache
-            .entry(path.to_path_buf())
-            .or_insert_with(|| std::fs::read(path).ok().map(Arc::new))
             .clone()
     }
 }
@@ -657,7 +647,7 @@ impl RenderOnce for DtkIcon {
                 self.render_svg(state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
             }
             ResolvedIcon::Png { bytes, .. } => {
-                self.render_png(state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
+                self.render_png(state, bytes.clone(), &theme_name, size_pref, dark, dpr)
             }
             ResolvedIcon::Dci(_) | ResolvedIcon::DciBytes { .. } => {
                 // T11：路径 DCI 与字节 DCI（运行时/内嵌）共用同一渲染体，
@@ -813,7 +803,6 @@ impl DtkIcon {
         size_pref: u32,
         dark: bool,
         dpr: f64,
-        cx: &App,
     ) -> AnyElement {
 
         let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
@@ -869,7 +858,7 @@ mod tests {
         }
         let ok = has_dci(Path::new("/usr/share/dsg/icons/bloom"))
             || std::fs::read_dir("/usr/share/icons/bloom")
-                .map(|mut rd| rd.count() > 0)
+                .map(|rd| rd.count() > 0)
                 .unwrap_or(false);
         if !ok {
             eprintln!("skip: 系统未安装 bloom（真实图标链测试跳过）");
@@ -1047,7 +1036,6 @@ mod tests {
             theme_dark: SharedString::from("bloom-dark"),
             resolved: Mutex::new(HashMap::new()),
             icon_sets: Mutex::new(HashMap::new()),
-            file_bytes: Mutex::new(HashMap::new()),
             pixmaps: Mutex::new(HashMap::new()),
         };
         let key = |binding| PixmapKey {

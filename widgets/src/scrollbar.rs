@@ -482,7 +482,7 @@ impl RenderOnce for ScrollArea {
         // 滚轮：offset 变化 + 显现滚动条（QScrollBar valueChanged → restart）。
         let wheel = {
             let state = self.state.clone();
-            move |event: &gpui_kit::ScrollWheelEvent, _window: &mut Window, cx: &mut App| {
+            move |event: &gpui_kit::ScrollEvent, _window: &mut Window, cx: &mut App| {
                 let dy = match event.delta {
                     gpui_kit::ScrollDelta::Pixels(pt) => f64::from(pt.y),
                     gpui_kit::ScrollDelta::Lines(lines) => f64::from(lines.y) * 40.0,
@@ -509,7 +509,7 @@ impl RenderOnce for ScrollArea {
             .w_full()
             .h_full()
             .overflow_hidden()
-            .on_scroll_wheel(wheel)
+            .on_scroll(wheel)
             .child(
                 div()
                     .mt(px(-(offset as f32)))
@@ -556,7 +556,7 @@ impl RenderOnce for ScrollArea {
 
         let wheel_bar = {
             let state = self.state.clone();
-            move |event: &gpui_kit::ScrollWheelEvent, _window: &mut Window, cx: &mut App| {
+            move |event: &gpui_kit::ScrollEvent, _window: &mut Window, cx: &mut App| {
                 let dy = match event.delta {
                     gpui_kit::ScrollDelta::Pixels(pt) => f64::from(pt.y),
                     gpui_kit::ScrollDelta::Lines(lines) => f64::from(lines.y) * 40.0,
@@ -666,7 +666,7 @@ impl RenderOnce for ScrollArea {
             .w(px(SCROLLBAR_STRIP_WIDTH as f32))
             .h_full()
             .on_hover(on_hover)
-            .on_scroll_wheel(wheel_bar)
+            .on_scroll(wheel_bar)
             .on_mouse_down(gpui_kit::MouseButton::Left, on_down)
             .on_mouse_move(on_move)
             .on_mouse_up(gpui_kit::MouseButton::Left, on_up)
