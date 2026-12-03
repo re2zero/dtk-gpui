@@ -34,6 +34,7 @@ pub mod tabbar;
 pub mod tooltip;
 pub mod treeview;
 pub mod window;
+pub mod window_effects;
 #[cfg(target_os = "linux")]
 pub mod window_shape;
 
@@ -297,6 +298,7 @@ pub use window::{
     window_border_color, window_box_shadow,
     window_button_background,
     window_button_glyph_color, window_button_size_for, window_is_screen_filled,
+    live_window_radius,
     window_radius_for, window_shell_metrics,
     with_quit_full, Titlebar, TitlebarMenu, TitlebarMenuItem, WindowButton, WindowFrame,
     WindowGlyph, MENU_ARROW_HEIGHT, MENU_ARROW_WIDTH, MENU_BORDER_ALPHA, MENU_FONT_SIZE,
