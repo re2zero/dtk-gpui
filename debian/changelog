@@ -1,3 +1,13 @@
+dtk-gpui (0.1.2) unstable; urgency=medium
+
+  * Icons: embedded set switched to Lucide 1.86 (ISC), 91 glyphs with
+    theme-aware foreground colouring; deepin- prefix dropped (music,
+    terminal); system icon chain auto-enabled on UOS/deepin and tried
+    before bundled icons elsewhere.
+  * Build: warning cleanup and gpui-kit deprecated scroll API migration.
+
+ -- re2zero <yangwu@uniontech.com>  Thu, 03 Dec 2026 13:55:47 +0800
+
 dtk-gpui (0.1.0) unstable; urgency=medium
 
   * Initial release: DTK components re-implemented on GPUI Kit,
