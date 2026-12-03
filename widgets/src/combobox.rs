@@ -19,7 +19,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, div, point, px, App, Context, ElementId, Entity, FocusHandle, IntoElement,
+    canvas, deferred, div, point, px, App, Context, ElementId, Entity, FocusHandle, IntoElement,
     KeyDownEvent, MouseButton, PathBuilder, RenderOnce, SharedString, Window,
 };
 
@@ -508,7 +508,9 @@ impl RenderOnce for ComboBox {
             .w(px(self.width as f32))
             .h(h)
             .child(field)
-            .children(popup)
+            // 弹层延后到整棵树之后绘制（同 QComboBox 的弹出容器）：否则
+            // 后续兄弟节点（表单下一行、页面其它卡片）会盖住展开的列表。
+            .children(popup.map(deferred))
     }
 }
 
