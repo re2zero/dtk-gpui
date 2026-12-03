@@ -180,12 +180,19 @@ p.frame_border().to_hsla();
 
 `DtkIcon::from_theme(name)` 按以下顺序解析，结果全局缓存：
 
-1. **DCI（dsg）**：`$XDG_DATA_HOME/dsg/icons`（默认 `~/.local/share/dsg/icons`）→
-   `$DSG_DATA_DIRS`（默认 `/usr/share/dsg`）+ `/icons` → 应用内资源；
-2. **built-in**：本 crate 内置的窗口字形等（`widgets/assets/window/*.webp`）；
-3. **XDG 主题**：bloom 等 SVG 主题。**本机 DTK 6.7.47 的 `XdgIconLoader::followColorScheme=false`**，
-   因此 SVG 默认按内嵌原色渲染（不按前景色染色）；显式 `.color()` 时才按 DTK 机制
-   替换 `<style id="current-color-scheme">`（仅 DCI/内置单色图默认走 SourceIn 着色）。
+1. **运行时注册**：`register_icon` 显式提供的图标，最高优先级；
+2. **系统图标**（仅 Linux；检测到 DSG/bloom 时默认开启，即 UOS/deepin）：
+   DCI（`$XDG_DATA_HOME/dsg/icons` → `$DSG_DATA_DIRS/icons`）→ XDG 主题
+   （bloom 等 SVG/Pixmap）。其他发行版没有 bloom，自动走内嵌集；
+   可用 `set_system_icons(true/false)` 显式覆盖；
+3. **内嵌 builtin**：本 crate 携带的 Lucide（ISC）精选 SVG（91 个），
+   跨平台兜底；内嵌 SVG 统一 `stroke="currentColor"`，渲染时按 DTK 窗口
+   前景色着色——浅色主题深字、深色主题浅字，单套资产两种观感。
+
+**系统 XDG SVG 保持 DTK 语义**：本机 DTK 6.7.47 的
+`XdgIconLoader::followColorScheme=false`，系统 SVG 默认按内嵌原色渲染；
+显式 `.color()` 时才按 DTK 机制替换 `<style id="current-color-scheme">`
+（仅 DCI/内嵌单色图默认走 SourceIn 着色）。
 
 名字降级：`组/name.dci` → `name.dci`（无组）→ 无主题 → built-in 兜底。
 

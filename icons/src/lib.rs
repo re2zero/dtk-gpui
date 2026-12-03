@@ -96,8 +96,28 @@ mod tests {
         assert!(bundled_icon_names().windows(2).all(|w| w[0] < w[1]));
     }
 
+    /// 全部内嵌 SVG 必须能被 usvg 解析并栅格化（含自绘 svg 的路径合法性），
+    /// 且 currentColor 按给定前景色替换后不透明像素非零。
+    #[test]
+    fn bundled_svgs_rasterize() {
+        let fg = theme::DtkColor::from_rgba8(0, 0, 0, 255);
+        let hl = theme::DtkColor::from_rgba8(0, 0, 0, 255);
+        for asset in bundled_icons()
+            .iter()
+            .filter(|a| a.format == IconFormat::Svg)
+        {
+            let frame = crate::render::rasterize_svg(asset.bytes, Some((&fg, &hl)), 24)
+                .unwrap_or_else(|| panic!("{}: SVG 解析/栅格化失败", asset.name));
+            assert!(
+                frame.buffer().pixels().any(|p| p.0[3] > 0),
+                "{}: 栅格化结果全透明",
+                asset.name
+            );
+        }
+    }
+
     /// T12 验收：widgets/gallery 引用到的图标名全部已内嵌
-    /// （跨平台一致渲染的硬前提——系统链默认关）。
+    /// （无系统主题平台走内嵌集的硬前提）。
     #[test]
     fn referenced_icons_are_bundled() {
         let mut refs = std::collections::BTreeSet::new();

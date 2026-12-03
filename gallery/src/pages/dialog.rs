@@ -88,7 +88,7 @@ pub(crate) fn build_dialog_page(
         let h = g.handle.clone();
         AboutDialog::new("demo-about")
             .title("关于深度终端")
-            .product_icon(DtkIcon::from_theme("deepin-terminal").size(px(128.)))
+            .product_icon(DtkIcon::from_theme("terminal").size(px(128.)))
             .product_name("深度终端")
             .version("6.0.19")
             .description(
@@ -121,7 +121,7 @@ pub(crate) fn build_dialog_page(
     let about_variant = AboutDialog::new("demo-about-variant")
         .scale(0.75)
         .title("关于深度音乐")
-        .product_icon(DtkIcon::from_theme("deepin-music").size(px(96.)))
+        .product_icon(DtkIcon::from_theme("music").size(px(96.)))
         .product_name("深度音乐")
         .version("6.0.1")
         .description("演示 Features 链接 / 红点，以及 setLicenseEnabled 后致谢文本中的开源软件链接。")

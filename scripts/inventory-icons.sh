@@ -15,11 +15,12 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# 2026-12-03：内嵌集已从 bloom(GPL-2+) 整体替换为 Material Symbols(Apache-2.0)。
-# 本脚本仍按系统 bloom 做审计；当前 manifest 已是 Apache-2.0 时默认拒绝覆盖，
-# 确需恢复 bloom 审计时显式传 --bloom。
-if [[ "${1:-}" != "--bloom" ]] && grep -q '"license": "Apache-2.0"' icons/assets/MANIFEST.json 2>/dev/null; then
-    echo "inventory-icons: 当前 MANIFEST 是 Apache-2.0（Material Symbols），拒绝用 bloom 覆盖；如确需重跑加 --bloom" >&2
+# 2026-12-03：内嵌集已从 bloom(GPL-2+) 换成 Lucide(ISC) 精选，
+# manifest 由 Lucide 映射表生成（见 docs/icon-assets.md）。
+# 本脚本仅保留 bloom 时代的审计能力；默认拒绝用系统 bloom 覆盖当前
+# 非 GPL manifest，确需重跑 bloom 审计时显式传 --bloom。
+if [[ "${1:-}" != "--bloom" ]] && ! grep -q '"license": "GPL-2+"' icons/assets/MANIFEST.json 2>/dev/null; then
+    echo "inventory-icons: 当前 MANIFEST 不是 bloom（GPL-2+），拒绝覆盖；如确需重跑 bloom 审计加 --bloom" >&2
     exit 2
 fi
 

@@ -311,20 +311,15 @@ impl ResolvedIcon {
         }
     }
 
-    /// 解析优先级（T11）：运行时注册 > 内嵌 builtin > 系统链（可选）。
+    /// 解析优先级（T11）：运行时注册 > 系统链（Linux + DSG/bloom 默认开）
+    /// > 内嵌 builtin（无系统主题平台的兜底）。
     pub fn resolve(icon_name: &str, theme: &str, size_pref: u32) -> Option<Self> {
         // 1) 运行时注册
         if let Some((format, bytes)) = crate::registry::lookup_runtime(icon_name) {
             let bytes = Arc::new(Vec::from(&bytes[..]));
             return Some(Self::from_bytes(icon_name, "runtime", format, bytes));
         }
-        // 2) 内嵌 builtin（bundled_icon_names 有序，二分）
-        if let Ok(idx) = crate::bundled_icon_names().binary_search(&icon_name) {
-            let asset = &crate::bundled_icons()[idx];
-            let bytes = Arc::new(Vec::from(asset.bytes));
-            return Some(Self::from_bytes(icon_name, "bundled", asset.format, bytes));
-        }
-        // 3) 系统图标链（仅 Linux + 显式开启）
+        // 2) 系统图标链（仅 Linux；检测到 DSG/bloom 时默认开启，即 UOS/deepin）
         if crate::registry::system_icons_enabled() {
             if let Some(path) = find_dci_icon_file(icon_name, theme) {
                 return Some(Self::Dci(path));
@@ -337,6 +332,12 @@ impl ResolvedIcon {
                     _ => Self::Png { path, bytes },
                 });
             }
+        }
+        // 3) 内嵌 builtin（bundled_icon_names 有序，二分）——无系统主题平台的兜底
+        if let Ok(idx) = crate::bundled_icon_names().binary_search(&icon_name) {
+            let asset = &crate::bundled_icons()[idx];
+            let bytes = Arc::new(Vec::from(asset.bytes));
+            return Some(Self::from_bytes(icon_name, "bundled", asset.format, bytes));
         }
         warn_missing(icon_name);
         None
@@ -643,8 +644,8 @@ impl RenderOnce for DtkIcon {
         };
 
         match &*icon {
-            ResolvedIcon::Svg { bytes, .. } => {
-                self.render_svg(state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
+            ResolvedIcon::Svg { path, bytes } => {
+                self.render_svg(path, state, bytes.clone(), &theme_name, size_pref, dark, dpr, cx)
             }
             ResolvedIcon::Png { bytes, .. } => {
                 self.render_png(state, bytes.clone(), &theme_name, size_pref, dark, dpr)
@@ -731,9 +732,10 @@ impl RenderOnce for DtkIcon {
 
 
 impl DtkIcon {
-    /// SVG 渲染（T11 重构：字节来源统一，正文与原分支一致）。
+    /// SVG 渲染（T11 重构：字节来源统一；内嵌 SVG 走主题前景色）。
     fn render_svg(
         &self,
+        path: &Path,
         state: &DtkIconState,
         bytes: Arc<Vec<u8>>,
         theme_name: &SharedString,
@@ -743,20 +745,32 @@ impl DtkIcon {
         cx: &App,
     ) -> AnyElement {
 
-        // DTK 语义：只有显式要求换色时才替换 SVG 的 ColorScheme style；
-        // 缺省原样渲染（本机 followColorScheme=false，实测保持内嵌 #536076）。
-        let scheme = self.color.map(|color| {
-            let rgb = color.to_rgb();
-            (
-                DtkColor::rgba(
-                    f64::from(rgb.r),
-                    f64::from(rgb.g),
-                    f64::from(rgb.b),
-                    f64::from(rgb.a),
-                ),
-                cx.dtk_palette().highlight(),
-            )
-        });
+        // 内嵌 SVG（Lucide, stroke=currentColor）默认按 DTK 窗口前景色着色：
+        // 单套资产在亮/暗主题下各得一档颜色（不自带 fill，避免「亮底看不见」）。
+        // 系统 XDG SVG 仍遵循 DTK followColorScheme=false：缺省原样渲染，
+        // 只有显式 `.color()` 时才替换（ColorScheme style 或 currentColor）。
+        let bundled = path.to_string_lossy().starts_with("bundled:");
+        let scheme = self
+            .color
+            .map(|color| {
+                let rgb = color.to_rgb();
+                (
+                    DtkColor::rgba(
+                        f64::from(rgb.r),
+                        f64::from(rgb.g),
+                        f64::from(rgb.b),
+                        f64::from(rgb.a),
+                    ),
+                    cx.dtk_palette().highlight(),
+                )
+            })
+            .or_else(|| {
+                if !bundled {
+                    return None;
+                }
+                let pal = cx.dtk_palette();
+                Some((pal.window_text(), pal.highlight()))
+            });
         let target = ((f64::from(self.size)) * dpr).round().max(1.0) as u32;
         let key = PixmapKey {
             name: self.name.clone(),
@@ -979,12 +993,16 @@ mod tests {
     }
 
     #[test]
-    fn resolution_chain_runtime_bundled_then_system() {
-        // T11 优先级链：运行时注册 > 内嵌 builtin > 系统（默认关）。
-        // 内嵌集自 2026-12-03 起统一为 Material Symbols SVG。
+    fn resolution_chain_runtime_system_then_bundled() {
+        // T11 优先级链：运行时注册 > 系统（检测到 bloom 时默认开）> 内嵌。
+        // 测试固定关闭系统链验证内嵌/运行时；再按需验证系统优先。
+        let _guard = crate::registry::SYSTEM_SWITCH_LOCK.lock().unwrap();
+        let default = crate::registry::system_icons_enabled();
+        crate::set_system_icons(false);
+
         let r = ResolvedIcon::resolve("search", "bloom", 16).expect("search 必须可解析");
         assert!(matches!(r, ResolvedIcon::Svg { .. }));
-        // "folder" 内嵌为 SVG 字节（不再走系统路径）。
+        // 系统链关闭时 "folder" 命中内嵌 Lucide SVG。
         let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
         let ResolvedIcon::Svg { path, .. } = &r else {
             panic!("folder 应命中内嵌 SVG");
@@ -1000,8 +1018,22 @@ mod tests {
         crate::unregister_icon("folder");
         let r = ResolvedIcon::resolve("folder", "bloom", 16).unwrap();
         assert!(matches!(r, ResolvedIcon::Svg { .. }));
-        // 未内嵌 + 系统链默认关 → None（渲染空盒子，warn_once 去重）。
+        // 未内嵌 + 系统链关闭 → None（渲染空盒子，warn_once 去重）。
         assert!(ResolvedIcon::resolve("zz-not-bundled-anywhere", "bloom", 16).is_none());
+
+        // UOS/deepin 等有 bloom 的 Linux：系统链优先于内嵌。
+        if cfg!(target_os = "linux") && !skip_without_system_bloom() {
+            crate::set_system_icons(true);
+            let r = ResolvedIcon::resolve("folder", "bloom", 16).expect("系统链应命中");
+            match &r {
+                ResolvedIcon::Dci(path) => assert!(!path.to_string_lossy().contains("bundled")),
+                ResolvedIcon::Svg { path, .. } | ResolvedIcon::Png { path, .. } => {
+                    assert!(!path.to_string_lossy().contains("bundled"), "{path:?}")
+                }
+                _ => panic!("系统链不应返回字节内嵌项"),
+            }
+        }
+        crate::set_system_icons(default);
     }
 
     #[test]

@@ -330,7 +330,9 @@ pub fn rasterize_svg(
     target_px: u32,
 ) -> Option<image::Frame> {
     let patched: Vec<u8> = match scheme {
-        Some((text, highlight)) => replace_color_scheme(bytes, text, highlight).unwrap_or_else(|| bytes.to_vec()),
+        Some((text, highlight)) => {
+            apply_color_scheme(bytes, text, highlight).unwrap_or_else(|| bytes.to_vec())
+        }
         None => bytes.to_vec(),
     };
     let tree = usvg::Tree::from_data(&patched, &usvg::Options::default()).ok()?;
@@ -360,6 +362,17 @@ pub fn rasterize_svg(
     Some(image::Frame::new(img))
 }
 
+/// 换色总入口：优先替换 DTK ColorScheme style；否则替换 `currentColor`
+/// （Lucide 等 stroke 图标的着色约定）。两者都没有时返回 `None`（保持原文件）。
+fn apply_color_scheme(bytes: &[u8], text: &DtkColor, highlight: &DtkColor) -> Option<Vec<u8>> {
+    if let Some(patched) = replace_color_scheme(bytes, text, highlight) {
+        return Some(patched);
+    }
+    let s = std::str::from_utf8(bytes).ok()?;
+    s.contains("currentColor")
+        .then(|| s.replace("currentColor", &hex_css_rgb(text)).into_bytes())
+}
+
 /// 把 `<style id="current-color-scheme">` 的内容替换为 DTK STYLE。
 /// SVG 不含该元素时返回 `None`（保持原文件）。
 fn replace_color_scheme(bytes: &[u8], text: &DtkColor, highlight: &DtkColor) -> Option<Vec<u8>> {
@@ -380,6 +393,16 @@ fn replace_color_scheme(bytes: &[u8], text: &DtkColor, highlight: &DtkColor) -> 
     out.extend_from_slice(style.as_bytes());
     out.extend_from_slice(&bytes[close..]);
     Some(out)
+}
+
+/// QColor::name(HexRgb)：`#rrggbb`（用于 stroke/fill 的 currentColor 替换）。
+fn hex_css_rgb(c: &DtkColor) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c.b.clamp(0.0, 1.0) * 255.0).round() as u8
+    )
 }
 
 /// QColor::name(HexRgb) + 2 位十六进制 alpha（C++ `rgba()` 的等价物）。
@@ -462,6 +485,20 @@ mod tests {
         // 无 style 元素的 SVG 不替换（C++ invalidBuffers 分支）
         let plain = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path fill="#00ff00" d="M0,0h4v4H0z"/></svg>"##;
         assert!(replace_color_scheme(plain, &text, &highlight).is_none());
+    }
+
+    #[test]
+    fn current_color_is_replaced_for_stroke_svg() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" stroke="currentColor"><path d="M0 0h16v16H0z"/></svg>"#;
+        let text = DtkColor::from_rgba8(0xff, 0xff, 0xff, 255);
+        let highlight = DtkColor::from_rgba8(31, 110, 231, 255);
+        let out = apply_color_scheme(svg, &text, &highlight).expect("currentColor 应被替换");
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.contains("#ffffff"), "{s}");
+        assert!(!s.contains("currentColor"), "{s}");
+        // 纯 fill 原色 SVG（无 currentColor / ColorScheme）保持原样。
+        let plain = br##"<svg xmlns="http://www.w3.org/2000/svg"><path fill="#00ff00" d="M0,0h4v4H0z"/></svg>"##;
+        assert!(apply_color_scheme(plain, &text, &highlight).is_none());
     }
 
     #[test]
