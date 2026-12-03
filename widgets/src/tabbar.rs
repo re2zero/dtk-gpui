@@ -44,8 +44,14 @@
 //!   左侧 → 该下标，否则 +1（tabInsertIndexFromMouse）；释放即重排。本实现为
 //!   基础版：拖拽期按预览顺序即时让位，不做 Qt 的 floating movingTab 动画。
 //!
-//! 未实现（P2/后续）：跨窗拖拽 MIME、滚动箭头（溢出时 QTabBar 自带滚动条替换
-//! 为 DIconButton 左右钮）、竖直 shape、圆形/三角 tab、双击事件。
+//! 拖出标签：拖动中指针离开标签条（上下越界或左右超出条宽，见
+//! [`drag_out_of_bar`]）后释放 → 回调 [`TabBar::on_drag_out`]，由调用方新建窗口
+//! 并接管该标签的页面（原版 `TabBar::handleTabReleased` /
+//! `createWindowFromTermPage`）。在条内释放仍按预览顺序重排。
+//!
+//! 未实现（P2/后续）：跨窗口拖入（需要全局拖拽会话与 MIME，原版
+//! `insertFromMimeData*`）、滚动箭头（溢出时 QTabBar 自带滚动条替换为
+//! DIconButton 左右钮）、竖直 shape、圆形/三角 tab、双击事件。
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -53,8 +59,8 @@ use std::time::Duration;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     div, font, hsla, linear_color_stop, linear_gradient, px, rgba, Animation, AnimationExt as _,
-    App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, RenderOnce, SharedString,
-    TextRun, Window,
+    App, ClickEvent, ElementId, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
+    Point, RenderOnce, SharedString, TextRun, Window,
 };
 
 use icons::DtkIcon;
@@ -74,6 +80,10 @@ use crate::motion::{IndicatorRect, SelectionIndicator};
 pub const TAB_BAR_HEIGHT: f64 = 40.0;
 /// 标签命中矩形高（bar 40 - 上下 2）。
 pub const TAB_HIT_HEIGHT: f64 = 36.0;
+/// 标签最小宽度（原版 `TabBar::setTabItemMinWidth(110)`）。
+pub const TAB_ITEM_MIN_WIDTH: f64 = 110.0;
+/// 标签最大宽度（原版 `TabBar::setTabItemMaxWidth(450)`）。
+pub const TAB_ITEM_MAX_WIDTH: f64 = 450.0;
 /// 标签命中矩形顶（bar 内 y）。
 pub const TAB_HIT_TOP: f64 = 2.0;
 /// 绘制矩形相对命中矩形的左右内缩（TabBar_TabMargin/2 + PM_FrameMargins = 5+1）。
@@ -122,6 +132,10 @@ pub const TAB_ADD_PLUS_STROKE: f64 = 1.3;
 pub const TAB_FONT_SIZE: f64 = 16.0;
 /// 开始拖拽的位移阈值（QApplication::startDragDistance 典型值 10）。
 pub const TAB_DRAG_DISTANCE: f64 = 10.0;
+/// 拖出判定：指针离开标签条边缘超过该距离即视为“拖出成新窗口”。
+/// 原版在条外释放（`tabDroped` 的 target 为空）就新建窗口；这里留出
+/// 10px 余量，避免条内重排时轻微越界被误判为拖出。
+pub const TAB_DRAG_OUT_MARGIN: f64 = 10.0;
 /// 闪烁单次时长（startTabFlash 500ms × loopCount 3）。
 pub const TAB_FLASH_LOOP_MS: u64 = 500;
 /// 闪烁总时长。
@@ -223,6 +237,27 @@ pub fn tab_insert_index(x: f64, rects: &[(f64, f64)]) -> usize {
     } else {
         0
     }
+}
+
+/// 拖出判定：指针（条内局部坐标）离开标签条超过
+/// [`TAB_DRAG_OUT_MARGIN`]。左右以整条宽度、上下以标签条高度为界。
+pub fn drag_out_of_bar(x: f64, y: f64, bar_width: f64, mode: SizeMode) -> bool {
+    let height = crate::sizemode::tab_bar_height(mode);
+    x < -TAB_DRAG_OUT_MARGIN
+        || x > bar_width + TAB_DRAG_OUT_MARGIN
+        || y < -TAB_DRAG_OUT_MARGIN
+        || y > height + TAB_DRAG_OUT_MARGIN
+}
+
+/// 一次拖动释放的结果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragEnd {
+    /// 没有拖动（普通点击）。
+    None,
+    /// 条内重排：`from` 落到 `to`。
+    Reorder(usize, usize),
+    /// 拖出标签条：调用方应新建窗口接管该标签。
+    Detach(usize),
 }
 
 /// `from` 移到插入位 `insert` 后的目标下标（先移除再插入）。
@@ -346,6 +381,8 @@ struct PressState {
     index: usize,
     start_x: f64,
     dragging: bool,
+    /// 拖动中指针已离开标签条（释放时新建窗口而不是重排）。
+    drag_out: bool,
     insert: usize,
 }
 
@@ -371,6 +408,10 @@ pub struct TabBarState {
     generation: u64,
     /// 组件在窗口中的位置（canvas prepaint 写入；鼠标事件坐标换算用）。
     bounds: (f32, f32, f32, f32),
+    /// 标签宽度上下限（原版 `minimumTabSizeHint` / `maximumTabSizeHint`；
+    /// 由 `TabBar::min_tab_width` / `max_tab_width` 每帧写入）。
+    min_tab_width: f64,
+    max_tab_width: f64,
 }
 
 impl Default for TabBarState {
@@ -391,6 +432,8 @@ impl TabBarState {
             flash: None,
             generation: 0,
             bounds: (0.0, 0.0, 0.0, 0.0),
+            min_tab_width: 0.0,
+            max_tab_width: f64::INFINITY,
         }
     }
 
@@ -475,6 +518,33 @@ impl TabBarState {
         self.flash_tab(index.min(self.tabs.len().saturating_sub(1)));
     }
 
+    /// 由窗口根节点转发的拖动更新（窗口坐标）。
+    ///
+    /// 标签条自身的 `on_mouse_move` 只在指针悬停于条内时触发；拖出标签时
+    /// 指针已离开条，必须由祖先节点继续喂 move 事件，才能记录“已拖出”
+    /// 并在释放时走 `on_drag_out`。普通（条内）移动重复调用是本等价的。
+    #[allow(clippy::too_many_arguments)]
+    pub fn window_drag_update(
+        &mut self,
+        window_x: f32,
+        window_y: f32,
+        cx: &App,
+        window: &mut Window,
+        closable: bool,
+        movable: bool,
+        mode: SizeMode,
+    ) -> bool {
+        let x = self.local_x(window_x);
+        let y = self.local_y(window_y);
+        let bar_width = f64::from(self.bounds.2);
+        self.drag_to(x, y, bar_width, cx, window, closable, movable, mode)
+    }
+
+    /// 当前是否处于拖动状态（调用方可据此转发窗口级 move 事件）。
+    pub fn is_dragging(&self) -> bool {
+        self.press.map(|press| press.dragging).unwrap_or(false)
+    }
+
     fn set_bounds(&mut self, bounds: (f32, f32, f32, f32)) {
         self.bounds = bounds;
     }
@@ -514,6 +584,7 @@ impl TabBarState {
             index,
             start_x: x,
             dragging: false,
+            drag_out: false,
             insert: index,
         });
         self.selected = index;
@@ -525,6 +596,8 @@ impl TabBarState {
     fn drag_to(
         &mut self,
         x: f64,
+        y: f64,
+        bar_width: f64,
         cx: &App,
         window: &mut Window,
         closable: bool,
@@ -537,30 +610,36 @@ impl TabBarState {
         if !movable {
             return false;
         }
-        let before = (press.dragging, press.insert);
+        let before = (press.dragging, press.drag_out, press.insert);
         if !press.dragging && (x - press.start_x).abs() >= TAB_DRAG_DISTANCE {
             press.dragging = true;
         }
         if press.dragging {
+            press.drag_out = drag_out_of_bar(x, y, bar_width, mode);
             let rects = layout_tab_rects(&self.measure_widths(cx, window, closable, mode));
             press.insert = tab_insert_index(x, &rects);
         }
         self.press = Some(press);
-        (press.dragging, press.insert) != before
+        (press.dragging, press.drag_out, press.insert) != before
     }
 
-    /// 结束拖动；返回 (from, to) 表示发生了重排。
-    fn drag_end(&mut self) -> Option<(usize, usize)> {
-        let press = self.press.take()?;
+    /// 结束拖动；返回重排或拖出结果。
+    fn drag_end(&mut self) -> DragEnd {
+        let Some(press) = self.press.take() else {
+            return DragEnd::None;
+        };
         if !press.dragging {
-            return None;
+            return DragEnd::None;
+        }
+        if press.drag_out {
+            return DragEnd::Detach(press.index);
         }
         let to = moved_tab_index(press.index, press.insert, self.tabs.len());
         if press.index == to {
-            return None;
+            return DragEnd::None;
         }
         self.move_tab(press.index, to);
-        Some((press.index, to))
+        DragEnd::Reorder(press.index, to)
     }
 
     fn measure_widths(&self, cx: &App, window: &mut Window, closable: bool, mode: SizeMode) -> Vec<f64> {
@@ -583,11 +662,13 @@ impl TabBarState {
             .iter()
             .map(|t| measure_text_width(window, &t.label, &family, TAB_FONT_SIZE))
             .collect();
+        let min = self.min_tab_width.max(0.0);
+        let max = self.max_tab_width.max(min);
         let widths = self
             .tabs
             .iter()
             .zip(texts.iter())
-            .map(|(t, &text)| tab_width_for(mode, text, closable, t.icon.is_some()))
+            .map(|(t, &text)| tab_width_for(mode, text, closable, t.icon.is_some()).clamp(min, max))
             .collect();
         (texts, widths)
     }
@@ -606,10 +687,14 @@ pub struct TabBar {
     closable: bool,
     movable: bool,
     add_button: bool,
+    min_tab_width: f64,
+    max_tab_width: f64,
     on_change: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     on_close: Option<Rc<dyn Fn(&usize, &mut Window, &mut App) + 'static>>,
     on_add: Option<Rc<dyn Fn(&mut Window, &mut App) + 'static>>,
     on_reorder: Option<Rc<dyn Fn(&usize, &usize, &mut Window, &mut App) + 'static>>,
+    on_context_menu: Option<Rc<dyn Fn(&usize, &Point<Pixels>, &mut Window, &mut App) + 'static>>,
+    on_drag_out: Option<Rc<dyn Fn(&usize, &Point<Pixels>, &mut Window, &mut App) + 'static>>,
 }
 
 impl TabBar {
@@ -620,10 +705,14 @@ impl TabBar {
             closable: false,
             movable: false,
             add_button: true,
+            min_tab_width: 0.0,
+            max_tab_width: f64::INFINITY,
             on_change: None,
             on_close: None,
             on_add: None,
             on_reorder: None,
+            on_context_menu: None,
+            on_drag_out: None,
         }
     }
 
@@ -642,6 +731,18 @@ impl TabBar {
     /// visibleAddButton（默认 true）。
     pub fn add_button(mut self, visible: bool) -> Self {
         self.add_button = visible;
+        self
+    }
+
+    /// 标签最小宽度（原版 `minimumTabSizeHint` 的 `tabItemMinWidth`）。
+    pub fn min_tab_width(mut self, width: f64) -> Self {
+        self.min_tab_width = width.max(0.0);
+        self
+    }
+
+    /// 标签最大宽度（原版 `maximumTabSizeHint` 的 `tabItemMaxWidth`）。
+    pub fn max_tab_width(mut self, width: f64) -> Self {
+        self.max_tab_width = width.max(0.0);
         self
     }
 
@@ -671,6 +772,26 @@ impl TabBar {
         self.on_reorder = Some(Rc::new(cb));
         self
     }
+
+    /// 右键点击标签（index + 窗口坐标）。由调用方弹自己的菜单；
+    /// 原版 `TabBar::handleRightButtonClick` 的菜单项是关闭/关闭其他/重命名。
+    pub fn on_context_menu(
+        mut self,
+        cb: impl Fn(&usize, &Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context_menu = Some(Rc::new(cb));
+        self
+    }
+
+    /// 拖动标签并在条外释放（index + 窗口坐标）。调用方新建窗口接管标签
+    /// （原版 `handleTabReleased → createWindowFromTermPage`）。
+    pub fn on_drag_out(
+        mut self,
+        cb: impl Fn(&usize, &Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_drag_out = Some(Rc::new(cb));
+        self
+    }
 }
 
 impl RenderOnce for TabBar {
@@ -684,6 +805,16 @@ impl RenderOnce for TabBar {
         let movable = self.movable;
         let bar_a11y_id = a11y::id("tab_bar", &id.to_string());
 
+        let (current_min, current_max) = {
+            let snapshot = state.read(cx);
+            (snapshot.min_tab_width, snapshot.max_tab_width)
+        };
+        if current_min != self.min_tab_width || current_max != self.max_tab_width {
+            state.update(cx, |s, _| {
+                s.min_tab_width = self.min_tab_width;
+                s.max_tab_width = self.max_tab_width;
+            });
+        }
         let snapshot = state.read(cx);
         let (text_widths, widths) = snapshot.measure_layout(cx, window, closable, mode);
         let rects = layout_tab_rects(&widths);
@@ -1076,9 +1207,15 @@ impl RenderOnce for TabBar {
         let state_up = state.clone();
         let state_leave = state.clone();
         let state_canvas = state.clone();
+        let state_right = state.clone();
+        let state_middle = state.clone();
         let on_change_down = self.on_change.clone();
+        let on_close_middle = self.on_close.clone();
+        let on_context_menu = self.on_context_menu.clone();
         let on_reorder_up = self.on_reorder.clone();
         let on_reorder_leave = self.on_reorder.clone();
+        let on_drag_out_up = self.on_drag_out.clone();
+        let on_drag_out_leave = self.on_drag_out.clone();
 
         div()
             .id(id)
@@ -1117,6 +1254,9 @@ impl RenderOnce for TabBar {
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
                 }
+                // QTabBar 消费条内的左键按下：不消费的话，标题栏会把它当成
+                // 空白区并启动窗口移动（拖动标签会拖走整个窗口）。
+                window.prevent_default();
                 let widths = state_down.read(cx).measure_widths(cx, window, closable, mode);
                 let rects = layout_tab_rects(&widths);
                 if let Some(i) = tab_index_at(x, &rects) {
@@ -1139,37 +1279,84 @@ impl RenderOnce for TabBar {
             })
             .on_mouse_move(move |event, window, cx| {
                 let x = state_move.read(cx).local_x(f32::from(event.position.x));
+                let y = state_move.read(cx).local_y(f32::from(event.position.y));
+                let bar_width = f64::from(state_move.read(cx).bounds.2);
                 state_move.update(cx, |s, cx| {
-                    if s.drag_to(x, cx, window, closable, movable, mode) {
+                    if s.drag_to(x, y, bar_width, cx, window, closable, movable, mode) {
                         cx.notify();
                     }
                 });
             })
-            .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                let moved = state_up.update(cx, |s, cx| {
-                    let moved = s.drag_end();
-                    if moved.is_some() {
+            .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                let ended = state_up.update(cx, |s, cx| {
+                    let ended = s.drag_end();
+                    if ended != DragEnd::None {
                         cx.notify();
                     }
-                    moved
+                    ended
                 });
-                if let Some((from, to)) = moved {
-                    if let Some(cb) = on_reorder_up.as_ref() {
-                        cb(&from, &to, window, cx);
+                match ended {
+                    DragEnd::Reorder(from, to) => {
+                        if let Some(cb) = on_reorder_up.as_ref() {
+                            cb(&from, &to, window, cx);
+                        }
+                    }
+                    DragEnd::Detach(index) => {
+                        if let Some(cb) = on_drag_out_up.as_ref() {
+                            cb(&index, &event.position, window, cx);
+                        }
+                    }
+                    DragEnd::None => {}
+                }
+            })
+            .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+                let ended = state_leave.update(cx, |s, cx| {
+                    let ended = s.drag_end();
+                    if ended != DragEnd::None {
+                        cx.notify();
+                    }
+                    ended
+                });
+                match ended {
+                    DragEnd::Reorder(from, to) => {
+                        if let Some(cb) = on_reorder_leave.as_ref() {
+                            cb(&from, &to, window, cx);
+                        }
+                    }
+                    DragEnd::Detach(index) => {
+                        if let Some(cb) = on_drag_out_leave.as_ref() {
+                            cb(&index, &event.position, window, cx);
+                        }
+                    }
+                    DragEnd::None => {}
+                }
+            })
+            .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
+                let x = state_right.read(cx).local_x(f32::from(event.position.x));
+                let y = state_right.read(cx).local_y(f32::from(event.position.y));
+                if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
+                    return;
+                }
+                let widths = state_right.read(cx).measure_widths(cx, window, closable, mode);
+                let rects = layout_tab_rects(&widths);
+                if let Some(i) = tab_index_at(x, &rects) {
+                    if let Some(cb) = on_context_menu.as_ref() {
+                        cb(&i, &event.position, window, cx);
                     }
                 }
             })
-            .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                let moved = state_leave.update(cx, |s, cx| {
-                    let moved = s.drag_end();
-                    if moved.is_some() {
-                        cx.notify();
-                    }
-                    moved
-                });
-                if let Some((from, to)) = moved {
-                    if let Some(cb) = on_reorder_leave.as_ref() {
-                        cb(&from, &to, window, cx);
+            .on_mouse_down(MouseButton::Middle, move |event: &MouseDownEvent, window, cx| {
+                let x = state_middle.read(cx).local_x(f32::from(event.position.x));
+                let y = state_middle.read(cx).local_y(f32::from(event.position.y));
+                if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
+                    return;
+                }
+                let widths = state_middle.read(cx).measure_widths(cx, window, closable, mode);
+                let rects = layout_tab_rects(&widths);
+                if let Some(i) = tab_index_at(x, &rects) {
+                    // 原版 `handleMiddleButtonClick` 只发 tabCloseRequested，不选中。
+                    if let Some(cb) = on_close_middle.as_ref() {
+                        cb(&i, window, cx);
                     }
                 }
             })
@@ -1353,6 +1540,29 @@ mod tests {
         assert!((flash_opacity(0.5) - 0.5).abs() < 1e-6);
         assert!((flash_opacity(2.0 / 3.0) - 1.0).abs() < 1e-6);
         assert!(flash_opacity(1.0) < 1e-6);
+    }
+
+    #[test]
+    fn tabbar_drag_out_detection() {
+        // 条内（含上下 2px 命中余量与左右整条宽度）不算拖出。
+        assert!(!drag_out_of_bar(10.0, 0.0, 300.0, SizeMode::Normal));
+        assert!(!drag_out_of_bar(299.0, 36.0, 300.0, SizeMode::Normal));
+        // 上下越界超过 10px 余量。
+        assert!(!drag_out_of_bar(10.0, -9.0, 300.0, SizeMode::Normal));
+        assert!(drag_out_of_bar(10.0, -11.0, 300.0, SizeMode::Normal));
+        assert!(drag_out_of_bar(10.0, 51.0, 300.0, SizeMode::Normal));
+        // 左右越界。
+        assert!(!drag_out_of_bar(-9.0, 10.0, 300.0, SizeMode::Normal));
+        assert!(drag_out_of_bar(-11.0, 10.0, 300.0, SizeMode::Normal));
+        assert!(drag_out_of_bar(311.0, 10.0, 300.0, SizeMode::Normal));
+        // 紧凑模式条高 32：y=43 已越界。
+        assert!(drag_out_of_bar(10.0, 43.0, 300.0, SizeMode::Compact));
+    }
+
+    #[test]
+    fn tabbar_drag_end_kinds() {
+        assert_eq!(DragEnd::None, DragEnd::None);
+        assert_ne!(DragEnd::Detach(1), DragEnd::Reorder(1, 1));
     }
 
     #[test]

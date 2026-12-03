@@ -224,11 +224,13 @@ pub use scrollbar::{
 pub use tabbar::{
     TabBar, TabBarState, TabItem, TAB_ADD_BUTTON_SIZE, TAB_ADD_GAP, TAB_BAR_HEIGHT,
     TAB_CLOSE_CIRCLE, TAB_CLOSE_EXTRA, TAB_CLOSE_RIGHT_MARGIN, TAB_CLOSE_SIZE, TAB_DRAG_DISTANCE,
-    TAB_FLASH_LOOP_MS, TAB_FLASH_MS, TAB_FONT_FAMILY, TAB_FONT_SIZE, TAB_HIT_HEIGHT,
-    TAB_HIT_TOP, TAB_ICON_GAP, TAB_ICON_SIZE, TAB_PAINT_INSET_X, TAB_PAINT_INSET_Y,
-    TAB_WIDTH_BASE, drag_preview_order, flash_opacity, layout_tab_rects, measure_text_width,
-    moved_tab_index, remap_index, selected_after_remove, tab_close_rect, tab_close_visible,
-    tab_index_at, tab_insert_index, tab_mask_color, tab_paint_rect, tab_width,
+    TAB_DRAG_OUT_MARGIN, TAB_FLASH_LOOP_MS, TAB_FLASH_MS, TAB_FONT_FAMILY, TAB_FONT_SIZE,
+    TAB_HIT_HEIGHT, TAB_HIT_TOP, TAB_ICON_GAP, TAB_ICON_SIZE, TAB_ITEM_MAX_WIDTH,
+    TAB_ITEM_MIN_WIDTH, TAB_PAINT_INSET_X, TAB_PAINT_INSET_Y, TAB_WIDTH_BASE, DragEnd,
+    drag_out_of_bar, drag_preview_order,
+    flash_opacity, layout_tab_rects, measure_text_width, moved_tab_index, remap_index,
+    selected_after_remove, tab_close_rect, tab_close_visible, tab_index_at, tab_insert_index,
+    tab_mask_color, tab_paint_rect, tab_width,
 };
 pub use imageviewer::{
     FitMode, GifAnimation, ImageRect, ImageViewer, ImageViewerState, CROP_MASK_ALPHA,

@@ -1396,7 +1396,8 @@ impl RenderOnce for Titlebar {
             })
             .when_some(double_cb, |d, cb| {
                 d.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                    if event.click_count >= 2 {
+                    // 子控件（标签条等）已消费的按下不算标题栏双击。
+                    if event.click_count >= 2 && !window.default_prevented() {
                         cb(window, cx);
                     }
                 })
