@@ -10,7 +10,8 @@
 //!   右侧让出 `ComboBox_ArrowButtonWidth(40)`；文本 `ElideRight`。
 //!
 //! 基础版范围：非编辑、纯文本项、单选。不含可编辑输入框、图标项、
-//! 分组/多选、弹层滚动（项数 > [`COMBO_MAX_VISIBLE_ITEMS`] 时只渲染前 10 项）。
+//! 分组/多选；弹层超过 [`COMBO_MAX_VISIBLE_ITEMS`] 项时按滚动窗口渲染
+//! （滚轮/键盘高亮自动滚动，右侧显示滑块，对齐 QComboBox 弹出列表）。
 //!
 //! 键盘（Qt QComboBox 非编辑态语义）：
 //! - 关闭：`Up/Down/Home/End` 直接改选中项；`Space/Enter/F4` 打开；
@@ -65,6 +66,8 @@ pub struct ComboBoxModel {
     open: bool,
     /// 打开时的高亮项（键盘/鼠标移动；确认后才改 selected）。
     highlight: Option<usize>,
+    /// 弹层滚动窗口的第一项下标（项数超过可见上限时生效）。
+    popup_offset: usize,
 }
 
 impl ComboBoxModel {
@@ -75,6 +78,7 @@ impl ComboBoxModel {
             selected: 0,
             open: false,
             highlight: None,
+            popup_offset: 0,
         }
     }
 
@@ -119,10 +123,14 @@ impl ComboBoxModel {
             self.selected = 0;
             self.open = false;
             self.highlight = None;
+            self.popup_offset = 0;
         } else {
             self.selected = self.selected.min(self.items.len() - 1);
             if self.open {
                 self.highlight = Some(self.selected);
+                self.show_index(self.selected);
+            } else {
+                self.popup_offset = self.popup_offset.min(self.max_popup_offset());
             }
         }
         true
@@ -147,6 +155,9 @@ impl ComboBoxModel {
         }
         self.open = open;
         self.highlight = open.then_some(self.selected);
+        if open {
+            self.show_index(self.selected);
+        }
         true
     }
 
@@ -178,6 +189,7 @@ impl ComboBoxModel {
         if self.open {
             let changed = self.highlight != Some(index);
             self.highlight = Some(index);
+            self.show_index(index);
             changed
         } else {
             let changed = self.selected != index;
@@ -193,6 +205,43 @@ impl ComboBoxModel {
         }
         let index = self.highlight.unwrap_or(self.selected);
         self.select(index)
+    }
+
+    /// 弹层滚动窗口的第一项下标。
+    pub fn popup_offset(&self) -> usize {
+        self.popup_offset
+    }
+
+    /// 弹层可滚动到的最大起始下标（不足一屏时为 0）。
+    pub fn max_popup_offset(&self) -> usize {
+        self.items.len().saturating_sub(COMBO_MAX_VISIBLE_ITEMS)
+    }
+
+    /// 设置弹层滚动窗口起点（越界钳制）。返回是否变化。
+    pub fn set_popup_offset(&mut self, offset: usize) -> bool {
+        let next = offset.min(self.max_popup_offset());
+        if next == self.popup_offset {
+            return false;
+        }
+        self.popup_offset = next;
+        true
+    }
+
+    /// 滚动弹层 `delta` 项（正数向下）。返回是否变化。
+    pub fn scroll_popup(&mut self, delta: isize) -> bool {
+        let next = (self.popup_offset as isize + delta)
+            .clamp(0, self.max_popup_offset() as isize) as usize;
+        self.set_popup_offset(next)
+    }
+
+    /// 让 `index` 落在可见窗口内（键盘移动高亮时调用）。
+    fn show_index(&mut self, index: usize) {
+        if index < self.popup_offset {
+            self.popup_offset = index;
+        } else if index >= self.popup_offset + COMBO_MAX_VISIBLE_ITEMS {
+            self.popup_offset = index + 1 - COMBO_MAX_VISIBLE_ITEMS;
+        }
+        self.popup_offset = self.popup_offset.min(self.max_popup_offset());
     }
 
     /// 键名（gpui `KeyDownEvent.keystroke.key`）驱动；返回是否处理。
@@ -330,7 +379,7 @@ impl RenderOnce for ComboBox {
         let dark = cx.dtk_is_dark();
         let family = cx.dtk_font().effective_family();
 
-        let (items, selected, open, highlight, focus, selected_text) = {
+        let (items, selected, open, highlight, popup_offset, focus, selected_text) = {
             let s = self.state.read(cx);
             let m = s.model();
             (
@@ -338,6 +387,7 @@ impl RenderOnce for ComboBox {
                 m.selected_index(),
                 m.is_open(),
                 m.highlight(),
+                m.popup_offset(),
                 s.focus_handle(),
                 m.selected_text(),
             )
@@ -438,13 +488,18 @@ impl RenderOnce for ComboBox {
             );
 
         let popup = open.then(|| {
+            let visible_rows = items.len().min(COMBO_MAX_VISIBLE_ITEMS);
+            let offset = popup_offset.min(items.len().saturating_sub(COMBO_MAX_VISIBLE_ITEMS));
+            let state_scroll = self.state.clone();
             let rows = items
                 .iter()
+                .skip(offset)
                 .take(COMBO_MAX_VISIBLE_ITEMS)
                 .enumerate()
                 .map(|(i, text)| {
-                    let is_sel = i == selected;
-                    let is_hl = highlight == Some(i);
+                    let index = offset + i;
+                    let is_sel = index == selected;
+                    let is_hl = highlight == Some(index);
                     let state = state_row.clone();
                     let row_id = child_id(&id, SharedString::from(format!("item-{i}")));
                     div()
@@ -453,7 +508,7 @@ impl RenderOnce for ComboBox {
                         .a11y_id(a11y::id("combobox_option", &format!("{}-{i}", id)))
                         .a11y_label(text.clone())
                         .a11y_selected(is_sel)
-                        .aria_position_in_set(i + 1)
+                        .aria_position_in_set(index + 1)
                         .aria_size_of_set(items.len())
                         .h(px(COMBO_ITEM_HEIGHT as f32))
                         .px(px(COMBO_TEXT_LEFT as f32))
@@ -476,7 +531,7 @@ impl RenderOnce for ComboBox {
                             // 阻止冒泡到字段的 toggle（否则选中后又被重新打开）。
                             cx.stop_propagation();
                             state.update(cx, |s, cx| {
-                                if s.model_mut().select(i) {
+                                if s.model_mut().select(index) {
                                     cx.notify();
                                 }
                             });
@@ -499,6 +554,47 @@ impl RenderOnce for ComboBox {
                 .border_1()
                 .border_color(p.frame_border().to_hsla())
                 .shadow(vec![combo_popup_shadow()])
+                // 超过一屏时滚轮滚动弹层本身，不能再把滚动传给下层的设置页。
+                .when(items.len() > COMBO_MAX_VISIBLE_ITEMS, |d| {
+                    d.on_scroll(move |event, _, cx| {
+                        let dy = match event.delta {
+                            gpui_kit::ScrollDelta::Pixels(point) => {
+                                f64::from(point.y) / COMBO_ITEM_HEIGHT
+                            }
+                            gpui_kit::ScrollDelta::Lines(lines) => f64::from(lines.y),
+                        };
+                        if dy == 0.0 {
+                            return;
+                        }
+                        state_scroll.update(cx, |s, cx| {
+                            if s.model_mut().scroll_popup(-dy.round() as isize) {
+                                cx.notify();
+                            }
+                        });
+                        // 弹层打开且可滚动时滚轮到边界也不把滚动传给下层页面。
+                        cx.stop_propagation();
+                    })
+                })
+                // 右侧滚动指示：可见窗口在全部项中的位置（QComboBox 弹出列表
+                // 滚动条的精简版；弹层没有独立的状态条）。
+                .when(items.len() > COMBO_MAX_VISIBLE_ITEMS, |d| {
+                    let track = visible_rows as f64 * COMBO_ITEM_HEIGHT;
+                    let handle = (track * visible_rows as f64 / items.len() as f64)
+                        .max(24.0);
+                    let top = COMBO_POPUP_PADDING
+                        + (track - handle) * offset as f64
+                            / (items.len() - COMBO_MAX_VISIBLE_ITEMS) as f64;
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(px(4.))
+                            .top(px(top as f32))
+                            .w(px(4.))
+                            .h(px(handle as f32))
+                            .rounded(px(2.))
+                            .bg(p.frame_border().to_hsla()),
+                    )
+                })
                 .children(rows)
         });
 
@@ -531,6 +627,44 @@ mod tests {
 
     fn model(items: &[&str]) -> ComboBoxModel {
         ComboBoxModel::new(items.to_vec())
+    }
+
+    #[test]
+    fn combobox_popup_scroll_keeps_highlight_visible() {
+        let names: Vec<String> = (1..=25).map(|i| format!("项{i}")).collect();
+        let mut m = ComboBoxModel::new(names);
+        // 默认选中第 0 项，打开时可见窗口从 0 开始。
+        assert!(m.set_open(true));
+        assert_eq!(m.popup_offset(), 0);
+        // 滚轮向下滚动 15 项：最大值 = 25 - 10。
+        assert!(m.scroll_popup(15));
+        assert_eq!(m.popup_offset(), 15);
+        // 越界钳制。
+        assert!(!m.scroll_popup(100));
+        assert_eq!(m.popup_offset(), 15);
+        // 键盘高亮移到可见窗口外时窗口自动跟随。
+        assert!(m.move_highlight_to(5));
+        assert_eq!(m.popup_offset(), 5);
+        assert!(m.move_highlight_to(0));
+        assert_eq!(m.popup_offset(), 0);
+        // End 到最后一项：窗口把最后一项放在底部。
+        let last = m.items().len() - 1;
+        assert!(m.move_highlight_to(last));
+        assert_eq!(m.popup_offset(), last + 1 - COMBO_MAX_VISIBLE_ITEMS);
+        // 关闭后选中项不变，重新打开窗口跟随选中。
+        assert!(m.select(12));
+        assert_eq!(m.popup_offset(), 15, "关闭时窗口保持不变");
+        assert!(m.set_open(true));
+        assert!(m.popup_offset() <= 12);
+        assert!(m.popup_offset() + COMBO_MAX_VISIBLE_ITEMS > 12);
+    }
+
+    #[test]
+    fn combobox_popup_has_no_scroll_when_items_fit() {
+        let mut m = model(&["一", "二", "三"]);
+        assert_eq!(m.max_popup_offset(), 0);
+        assert!(!m.scroll_popup(3));
+        assert_eq!(m.popup_offset(), 0);
     }
 
     #[test]
