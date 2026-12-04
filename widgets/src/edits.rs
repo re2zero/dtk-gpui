@@ -969,8 +969,11 @@ pub fn key_sequence_text(parts: &[String]) -> String {
 pub struct KeySequenceEditState {
     keys: Vec<String>,
     sequence: Option<String>,
-    /// true = 显示「Enter a new shortcut」并等待按键（Qt `fastMode == false`）。
+    /// true = 显示提示文案并等待按键（Qt `fastMode == false`）。
     recording: bool,
+    /// 录制态提示；DTK 取 `qApp->translate("DKeySequenceEdit", ...)`，默认英文，
+    /// 应用可换成自己的本地化文案。
+    hint: String,
     align_left: bool,
     focus_handle: Option<FocusHandle>,
     _blur_subscription: Option<Subscription>,
@@ -990,10 +993,21 @@ impl KeySequenceEditState {
             keys: Vec::new(),
             sequence: None,
             recording: true,
+            hint: KEY_SEQUENCE_HINT.to_string(),
             align_left: false,
             focus_handle: Some(focus_handle),
             _blur_subscription: Some(subscription),
         }
+    }
+
+    /// `setPlaceholderText` 语义：录制态显示的提示文案。
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
+    pub fn hint(&self) -> &str {
+        &self.hint
     }
 
     /// 初始序列（`setKeySequence`）。
@@ -1140,13 +1154,14 @@ impl RenderOnce for KeySequenceEdit {
         let dark = cx.dtk_is_dark();
         let mode = cx.dtk_theme().size_mode();
         let radius = crate::buttons::frame_radius_for(mode);
-        let (keys, recording, align_left, focus, focused) = {
+        let (keys, recording, hint, align_left, focus, focused) = {
             let st = self.state.read(cx);
             let focus = st.focus_handle(cx);
             let focused = focus.is_focused(window);
             (
                 st.keys().to_vec(),
                 st.is_recording(),
+                st.hint().to_string(),
                 st.align_left(),
                 focus,
                 focused,
@@ -1161,7 +1176,7 @@ impl RenderOnce for KeySequenceEdit {
                 div()
                     .text_size(px(KEY_SEQUENCE_HINT_FONT_SIZE as f32))
                     .text_color(p.text_tips().to_hsla())
-                    .child(KEY_SEQUENCE_HINT)
+                    .child(hint)
                     .into_any_element(),
             );
         } else {
