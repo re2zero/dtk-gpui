@@ -12,6 +12,8 @@
 
 mod app;
 mod assets;
+#[cfg(feature = "webview")]
+mod bitfun_host;
 mod capture;
 mod lcd_raster;
 mod pages;

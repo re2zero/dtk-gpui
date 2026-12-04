@@ -187,6 +187,16 @@ impl DtkWebView {
         self.webview.read(cx).visible()
     }
 
+    /// 向页面推送一条 `dtk:event` 事件（T9 适配模块 `listen` 的宿主侧入口）。
+    ///
+    /// 事件通道是宿主 → 页面单向推送；页面侧以 `{event, id, payload}` 形状收到。
+    pub fn dispatch_event(&self, event: &str, payload: &serde_json::Value, cx: &App) {
+        let js = bridge::capability::event_script(event, payload);
+        if let Err(error) = self.evaluate_script(&js, cx) {
+            log::warn!("DtkWebView: 推送事件 {event} 失败: {error:#}");
+        }
+    }
+
     // ---- DTK 桥（主题/字体/缩放/i18n，M6/T3） ---------------------------
 
     /// 窗口 scale_factor 采样值（`--dtk-scale` 语义；窗口跨屏移动后由宿主经

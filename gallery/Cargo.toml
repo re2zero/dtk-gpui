@@ -8,6 +8,8 @@ description = "DTK collections showcase: 1:1 replica of the Qt collections sampl
 [dependencies]
 gpui-kit.workspace = true
 image.workspace = true
+log = "0.4"
+serde_json.workspace = true
 icons = { path = "../icons" }
 theme = { path = "../theme" }
 widgets = { path = "../widgets" }

@@ -2024,6 +2024,8 @@ dependencies = [
  "gpui-kit",
  "icons",
  "image",
+ "log",
+ "serde_json",
  "theme",
  "widgets",
 ]

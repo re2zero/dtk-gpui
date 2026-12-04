@@ -6,6 +6,7 @@
 //! 挂起首推、`observe_global::<DtkTheme>` 实时重推。i18n 经
 //! [`DtkWebView::set_locale`]（`dtk:locale` 事件）。
 
+pub mod assets;
 pub mod capability;
 pub mod css_vars;
 
@@ -36,6 +37,9 @@ pub struct BridgeOptions {
     pub ipc_hook: Option<IpcHook>,
     /// notification.push 的真实通知面对接位。
     pub notification_hook: Option<NotificationHook>,
+    /// builder 期注入页面的初始化脚本（按序执行；宿主调试/观测用，
+    /// 例如把页面 console/未捕获异常转发到 `host.log`）。
+    pub initialization_scripts: Vec<String>,
 }
 
 /// builder 期 handler 与创建完成之间的交接槽：
@@ -73,7 +77,8 @@ pub fn html_baseline_whitelist() -> NavWhitelist {
     whitelist
 }
 
-/// 初始内容：URL 加载或内嵌 HTML（`with_html`）。
+/// 初始内容：URL 加载、内嵌 HTML（`with_html`）或本地 dist 目录
+/// （自定义协议 `dtkasset://`，M6/T9）。
 #[derive(Clone, Debug)]
 pub enum BridgeLoad {
     /// 初始 URL；白名单基线 = 仅此 URL。
@@ -81,6 +86,9 @@ pub enum BridgeLoad {
     /// 内嵌 HTML（示例页/离线资源）；白名单基线 = 仅放行初始文档 `about:blank`，
     /// 其余导航全拒（见 [`html_baseline_whitelist`]）。
     Html(String),
+    /// 本地构建产物目录：`dtkasset://localhost/<entry>` 加载，页面同源资源
+    /// 经自定义协议读盘（[`assets::AssetServer`]）；白名单放行整个 scheme 源。
+    AssetDir(assets::AssetServer),
 }
 
 /// 创建带主题桥 + 能力桥的 DtkWebView（白名单导航基线）。
@@ -115,6 +123,20 @@ pub fn build_html(
     assemble(options, BridgeLoad::Html(html.into()), window, cx)
 }
 
+/// 同 [`build_with`]，初始内容为本地构建产物目录（自定义协议加载，M6/T9）。
+///
+/// 这是「前端源码 → 原工具链构建 → gpui 宿主运行」的宿主侧加载入口：dist
+/// 目录经 [`assets::AssetServer`] 以 `dtkasset://localhost/` 提供，页面内
+/// `window.ipc` 走 wry 原生 IPC（不用 `file://`，避免 lb-wry 的 URI panic）。
+pub fn build_asset_dir(
+    options: BridgeOptions,
+    server: assets::AssetServer,
+    window: &mut Window,
+    cx: &mut App,
+) -> lb_wry::Result<Entity<DtkWebView>> {
+    assemble(options, BridgeLoad::AssetDir(server), window, cx)
+}
+
 /// 装配主体：builder 期挂 on_page_load（首推）+ 导航白名单 + 能力桥 ipc；
 /// 创建后填交接槽、冲挂起首推、挂主题观察。
 ///
@@ -130,7 +152,27 @@ fn assemble(
     let (initial_content, whitelist) = match &load {
         BridgeLoad::Url(url) => (lb_wry::WebViewBuilder::new().with_url(url.clone()), NavWhitelist::with_initial(url.clone())),
         BridgeLoad::Html(html) => (lb_wry::WebViewBuilder::new().with_html(html.clone()), html_baseline_whitelist()),
+        BridgeLoad::AssetDir(server) => {
+            let url = server.initial_url();
+            let whitelist = NavWhitelist::with_initial(url.clone());
+            // 页面同源下的资源/Scheme 内导航全部放行；外部导航仍拒。
+            whitelist.allow_prefix(server.origin_prefix());
+            let server = server.clone();
+            (
+                lb_wry::WebViewBuilder::new()
+                    .with_url(url)
+                    .with_custom_protocol(
+                        assets::ASSET_SCHEME.to_string(),
+                        move |_id, request| server.respond(request),
+                    ),
+                whitelist,
+            )
+        }
     };
+    let mut initial_content = initial_content;
+    for script in &options.initialization_scripts {
+        initial_content = initial_content.with_initialization_script(script.clone());
+    }
     let first_js = css_vars::css_vars(&snapshot(cx, f64::from(window.scale_factor())));
     let slot: Arc<Mutex<BridgeSlot>> = Arc::new(Mutex::new(BridgeSlot::default()));
 

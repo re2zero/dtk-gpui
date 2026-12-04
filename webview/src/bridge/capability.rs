@@ -25,6 +25,9 @@ use serde_json::{json, Value};
 /// 响应事件名：宿主 → 页面的 `{id, result|error}` 回程通道。
 pub const RESPONSE_EVENT: &str = "dtk:response";
 
+/// 宿主 → 页面的事件推送通道（T9 适配模块 `listen` 的送达路径）。
+pub const EVENT_CHANNEL: &str = "dtk:event";
+
 pub const THEME_GET: &str = "theme.get";
 pub const LOCALE_GET: &str = "locale.get";
 pub const DIALOG_OPEN_FILE: &str = "dialog.openFile";
@@ -133,6 +136,16 @@ pub fn response_script(id: &Value, outcome: &Result<Value, String>) -> String {
     )
 }
 
+/// 生成事件推送脚本：在页面派发 `dtk:event`，`detail:{event, payload}`。
+///
+/// 适配模块的 `listen` 监听该通道并还原成 `{event, id, payload}` 回调形状。
+pub fn event_script(event: &str, payload: &Value) -> String {
+    let detail = json_literal(&json!({ "event": event, "payload": payload }));
+    format!(
+        "(function(){{window.dispatchEvent(new CustomEvent(\"{EVENT_CHANNEL}\",{{detail:{detail}}}));}})();"
+    )
+}
+
 /// Value → 安全 JS 字面量：U+2028/2029 在 JSON 合法、在 JS 字符串里是行终止符，
 /// 必须转义。
 fn json_literal(value: &Value) -> String {
@@ -229,5 +242,15 @@ mod tests {
         let script = response_script(&Value::Null, &Ok(json!("a\u{2028}b\u{2029}c")));
         assert!(script.contains("a\\u2028b\\u2029c"), "{script}");
         assert!(!script.contains('\u{2028}'));
+    }
+
+    #[test]
+    fn event_script_wraps_event_and_payload() {
+        let script = event_script("host.ready", &json!({"origin": "dtkasset://localhost"}));
+        assert!(script.contains("dtk:event"), "{script}");
+        assert!(script.contains(r#"event":"host.ready""#), "{script}");
+        assert!(script.contains(r#""payload":{"origin":"dtkasset://localhost"}"#), "{script}");
+        assert!(script.starts_with("(function(){"), "{script}");
+        assert!(script.ends_with(")();"), "{script}");
     }
 }

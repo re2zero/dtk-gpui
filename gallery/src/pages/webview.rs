@@ -140,13 +140,52 @@ pub(crate) fn build_webview_page(
 ) -> gpui_kit::AnyElement {
     // 惰性创建：一次即可（原生视图生命周期归 DtkWebView；重渲染复用实体）。
     if g.webview.is_none() {
-        match dtk_gpui::webview::bridge::build_html(
-            dtk_gpui::webview::bridge::BridgeOptions::default(),
-            DEMO_HTML,
-            window,
-            cx,
-        ) {
-            Ok(web) => g.webview = Some(web),
+        // M6/T9：`DTK_WEBVIEW_SRC=<dist 目录>` 时加载前端源码构建产物
+        // （自定义协议 + BitFun 命令路由）；否则加载内嵌演示页。
+        let result = match std::env::var("DTK_WEBVIEW_SRC") {
+            Ok(dist) if !dist.trim().is_empty() => {
+                let server = dtk_gpui::webview::bridge::assets::AssetServer::new(
+                    std::path::PathBuf::from(&dist),
+                    "index.html",
+                );
+                dtk_gpui::webview::bridge::build_asset_dir(
+                    crate::bitfun_host::bridge_options(),
+                    server,
+                    window,
+                    cx,
+                )
+            }
+            _ => dtk_gpui::webview::bridge::build_html(
+                dtk_gpui::webview::bridge::BridgeOptions::default(),
+                DEMO_HTML,
+                window,
+                cx,
+            ),
+        };
+        match result {
+            Ok(web) => {
+                // T9：宿主 → 页面事件通道自检（页面 init 脚本回写 host.log）。
+                if std::env::var("DTK_WEBVIEW_SRC").is_ok() {
+                    let web_for_event = web.clone();
+                    cx.spawn(async move |_this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1500))
+                            .await;
+                        web_for_event.update(cx, |this, cx| {
+                            this.dispatch_event(
+                                "host.ready",
+                                &serde_json::json!({
+                                    "origin": "dtkasset://localhost",
+                                    "channel": "dtk:event"
+                                }),
+                                cx,
+                            );
+                        });
+                    })
+                    .detach();
+                }
+                g.webview = Some(web);
+            }
             Err(error) => {
                 return crate::pages::webview_notice_panel(
                     p,
