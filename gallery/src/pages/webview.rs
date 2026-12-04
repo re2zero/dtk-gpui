@@ -6,7 +6,8 @@
 //! 2. **i18n**：GPUI 侧按钮 `set_locale` → 页面 `dtk:locale` 事件更新文案；
 //! 3. **dialog.openFile**：页面按钮 → ipc → gpui 原生文件对话框 → `dtk:response`
 //!    回显路径；
-//! 4. **白名单拒航**：内嵌 HTML 加载（`BridgeLoad::Html`）默认拒绝一切导航，
+//! 4. **白名单拒航**：内嵌 HTML 加载（`BridgeLoad::Html`）仅放行初始文档
+//!    `about:blank`，其余导航全拒，
 //!    点外部链接无跳转即拒航生效。
 //!
 //! 上游硬规则 3：原生子视图盖住其 bounds 内一切 GPUI 内容——控制按钮区放页面
@@ -125,6 +126,8 @@ pub(crate) const DEMO_HTML: &str = r#"<!doctype html>
     document.getElementById("denied").textContent = "点击后未跳转 = 白名单拒航生效";
   }
   refresh();
+  // 宿主在 load Finished 后才推 CSS 变量——稍后重读一次让 scale/radius 显示真值。
+  window.addEventListener("load", () => setTimeout(refresh, 200));
 </script>
 </body>
 </html>"#;

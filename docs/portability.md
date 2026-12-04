@@ -28,7 +28,7 @@ cargo run -p gallery -- --smoke         # 无头冒烟：窗口渲染数秒后 e
 | 尺寸模式 | `DtkTheme::set_size_mode(cx, SizeMode::Compact/Normal)` | `D_DTK_SIZEMODE` 环境变量 |
 | 亮暗 | `DtkTheme::set_color_type(cx, ColorType::Dark)` | 浅色；gallery `--dark/--system` |
 | 缩放 | 唯一真值 `window.scale_factor()`；见 [hidpi.md](hidpi.md) | — |
-| web 承载（M6/T5，feature `webview` 默认关） | `dtk_gpui::webview`：`bridge::build/build_with`（URL）/ `build_html`（内嵌页）；`DtkWebView::set_locale`（`dtk:locale` 事件）/ `set_visible`（离树须显式 hide）/ 白名单 `NavWhitelist::allow_exact/allow_prefix`；能力桥 `BridgeOptions { ipc_hook, notification_hook }` | 无 URL 时 `bridge::build_html`；白名单基线 = 仅初始 URL（HTML 加载 = 拒绝一切导航）；`notification.push` 默认日志（宿主经 hook 对接真实通知面） |
+| web 承载（M6/T5，feature `webview` 默认关） | `dtk_gpui::webview`：`bridge::build/build_with`（URL）/ `build_html`（内嵌页）；`DtkWebView::set_locale`（`dtk:locale` 事件）/ `set_visible`（离树须显式 hide）/ 白名单 `NavWhitelist::allow_exact/allow_prefix`；能力桥 `BridgeOptions { ipc_hook, notification_hook }` | 无 URL 时 `bridge::build_html`；白名单基线 = 仅初始 URL；HTML 加载 = 仅放行初始 `about:blank`、其余全拒；`notification.push` 默认日志（宿主经 hook 对接真实通知面） |
 
 旧 API（`TAB_FONT_FAMILY`、`INPUT_DIALOG_OK_TEXT`、`APP_FONT_LINE_HEIGHT`…）
 `#[deprecated]` 保留一个里程碑后删除——渐进迁移策略见 design.md。
@@ -72,6 +72,13 @@ macOS/Windows 冒烟清单（窗口/字体/CJK/图标/FileDialog/HiDPI 125–200
   - ipc 协议（`window.ipc.postMessage` ↔ `dtk:response`/`dtk:locale`
     CustomEvent）详见 `webview/src/bridge/capability.rs` 模块文档；前端适配
     模块对接位 = `BridgeOptions.ipc_hook`（tauri-compat shim 接口位）。
+  - **lb-wry 的 IPC 用页面 URI 构造 `http::Request`（`Request::builder().uri(...)`）**：
+    `file://` 等非 http(s) URI 上触发 IPC 会 panic（`InvalidUri`，T6 实测）。
+    本地前端资源**勿用 `file://` + `window.ipc`**：走 custom protocol / 本地
+    http 服务，或内嵌 HTML（`build_html`，初始文档 URI = `about:blank`）。
+  - 内嵌 HTML（`load_html`）的初始文档 URI 是 `about:blank` 且**会走**
+    decide-policy；`bridge::build_html` 的白名单基线已显式放行它（其余导航
+    仍全拒），自定义 `NavWhitelist` 替换基线时须保留该放行。
 
 ## 5. 分册索引
 

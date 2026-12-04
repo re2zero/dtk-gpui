@@ -96,7 +96,7 @@ pub fn css_vars(input: &CssVarsInput) -> String {
 /// 生成 `dtk:locale` 事件派发脚本：`set_locale` 时页面据此响应语言切换。
 pub fn locale_event(locale: &str) -> String {
     format!(
-        "(function{{window.dispatchEvent(new CustomEvent(\"{LOCALE_EVENT}\",{{detail:{{locale:{}}}}}))}})();",
+        "(function(){{window.dispatchEvent(new CustomEvent(\"{LOCALE_EVENT}\",{{detail:{{locale:{}}}}}));}})();",
         js_quote(locale)
     )
 }
@@ -235,6 +235,9 @@ mod tests {
         let script = locale_event("zh_CN");
         assert!(script.contains("dtk:locale"));
         assert!(script.contains("'zh_CN'"));
+        // 外层必须是合法 IIFE：`(function(){…})();`（回归：曾生成 `(function{…})();`）。
+        assert!(script.starts_with("(function(){"), "{script}");
+        assert!(script.ends_with(")();"), "{script}");
         let evil = locale_event("x');evil();('");
         assert!(!evil.contains("x');evil();"), "未转义：{evil}");
         assert!(evil.contains("x\\');"));

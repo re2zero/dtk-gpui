@@ -129,7 +129,7 @@ pub fn response_script(id: &Value, outcome: &Result<Value, String>) -> String {
         Err(error) => format!("{{id:{id_literal},error:{}}}", json_literal(&json!(error))),
     };
     format!(
-        "(function{{window.dispatchEvent(new CustomEvent(\"{RESPONSE_EVENT}\",{{detail:{detail}}}))}})();"
+        "(function(){{window.dispatchEvent(new CustomEvent(\"{RESPONSE_EVENT}\",{{detail:{detail}}}));}})();"
     )
 }
 
@@ -214,6 +214,9 @@ mod tests {
         assert!(script.contains("dtk:response"));
         assert!(script.contains("id:3"));
         assert!(script.contains(r#"result:{"paths":null}"#));
+        // 外层必须是合法 IIFE：`(function(){…})();`（回归：曾生成 `(function{…})();`）。
+        assert!(script.starts_with("(function(){"), "{script}");
+        assert!(script.ends_with(")();"), "{script}");
 
         let script = response_script(&json!("abc"), &Err("unknown method: x".into()));
         assert!(script.contains(r#"id:"abc""#));

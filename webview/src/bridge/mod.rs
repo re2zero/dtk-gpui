@@ -60,12 +60,26 @@ impl BridgeSlot {
     }
 }
 
+/// WebKitGTK `load_html` 的初始文档 URI（无 base URL 时）。
+pub const ABOUT_BLANK: &str = "about:blank";
+
+/// HTML 初始内容的白名单基线：只放行初始文档 `about:blank`，其余导航全拒。
+///
+/// 与 URL 加载不同，`load_html` 的初始文档**会走** `decide-policy`（实测 URI
+/// 恰为 `about:blank`）；不放行它会让内嵌页在首次决定时被拒成空白页。
+pub fn html_baseline_whitelist() -> NavWhitelist {
+    let whitelist = NavWhitelist::default();
+    whitelist.allow_exact(ABOUT_BLANK);
+    whitelist
+}
+
 /// 初始内容：URL 加载或内嵌 HTML（`with_html`）。
 #[derive(Clone, Debug)]
 pub enum BridgeLoad {
     /// 初始 URL；白名单基线 = 仅此 URL。
     Url(String),
-    /// 内嵌 HTML（示例页/离线资源）；白名单基线 = 拒绝一切导航。
+    /// 内嵌 HTML（示例页/离线资源）；白名单基线 = 仅放行初始文档 `about:blank`，
+    /// 其余导航全拒（见 [`html_baseline_whitelist`]）。
     Html(String),
 }
 
@@ -90,7 +104,8 @@ pub fn build_with(
     assemble(options, BridgeLoad::Url(url.into()), window, cx)
 }
 
-/// 同 [`build_with`]，初始内容为内嵌 HTML（白名单拒绝一切导航）。
+/// 同 [`build_with`]，初始内容为内嵌 HTML（白名单仅放行初始 `about:blank`，
+/// 其余导航全拒）。
 pub fn build_html(
     options: BridgeOptions,
     html: impl Into<String>,
@@ -114,7 +129,7 @@ fn assemble(
 ) -> lb_wry::Result<Entity<DtkWebView>> {
     let (initial_content, whitelist) = match &load {
         BridgeLoad::Url(url) => (lb_wry::WebViewBuilder::new().with_url(url.clone()), NavWhitelist::with_initial(url.clone())),
-        BridgeLoad::Html(html) => (lb_wry::WebViewBuilder::new().with_html(html.clone()), NavWhitelist::default()),
+        BridgeLoad::Html(html) => (lb_wry::WebViewBuilder::new().with_html(html.clone()), html_baseline_whitelist()),
     };
     let first_js = css_vars::css_vars(&snapshot(cx, f64::from(window.scale_factor())));
     let slot: Arc<Mutex<BridgeSlot>> = Arc::new(Mutex::new(BridgeSlot::default()));
@@ -280,4 +295,17 @@ fn open_file_dialog(web: &Entity<DtkWebView>, id: Value, params: Value, cx: &mut
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_baseline_allows_only_initial_about_blank() {
+        let whitelist = html_baseline_whitelist();
+        assert!(whitelist.allows(ABOUT_BLANK));
+        assert!(!whitelist.allows("https://example.com/"));
+        assert!(!whitelist.allows("about:srcdoc"));
+    }
 }
