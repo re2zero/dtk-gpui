@@ -90,6 +90,9 @@ impl Render for Gallery {
                     .map(|(i, name)| {
                         let is_sel = i == sel;
                         let name = *name;
+                        // M6/T5：WebView 页 feature 门控——无 feature 时侧边栏灰置
+                        // （不可点击），内容区路由到灰置说明页。
+                        let gated = !pages::WEBVIEW_ENABLED && name == "WebView";
                         let h = nav_handle.clone();
                         div()
                             .id(SharedString::from(format!("page-{name}")))
@@ -101,26 +104,32 @@ impl Render for Gallery {
                             .mx(px(8.))
                             .mb(px(2.))
                             .rounded(px(6.))
-                            .cursor_pointer()
                             .text_size(px(14.))
                             .bg(if is_sel {
                                 p.highlight().to_hsla()
                             } else {
                                 gpui_kit::transparent_black()
                             })
-                            .text_color(if is_sel {
-                                p.highlighted_text().to_hsla()
-                            } else {
-                                p.text().to_hsla()
+                            .when(gated, |d| {
+                                d.cursor_default()
+                                    .text_color(p.text_tips().to_hsla())
                             })
-                            .hover(|s| s.bg(p.item_background().to_hsla()))
-                            .on_click(move |_, _, cx| {
-                                let _ = h.update(cx, |g, cx| {
-                                    g.selected = i;
-                                    g.sync_water_playing(cx);
-                                    g.sync_imageviewer_gif(cx);
-                                    cx.notify();
-                                });
+                            .when(!gated, |d| {
+                                d.cursor_pointer()
+                                    .text_color(if is_sel {
+                                        p.highlighted_text().to_hsla()
+                                    } else {
+                                        p.text().to_hsla()
+                                    })
+                                    .hover(|s| s.bg(p.item_background().to_hsla()))
+                                    .on_click(move |_, _, cx| {
+                                        let _ = h.update(cx, |g, cx| {
+                                            g.selected = i;
+                                            g.sync_water_playing(cx);
+                                            g.sync_imageviewer_gif(cx);
+                                            cx.notify();
+                                        });
+                                    })
                             })
                             .child(name)
                     }),
@@ -409,6 +418,8 @@ fn build_page(
         pages::build_filedialog_page(g, p)
     } else if sel == PAGES.len() + 8 {
         pages::build_sizemode_page(g, window, cx, p)
+    } else if sel == pages::WEBVIEW_PAGE {
+        pages::build_webview_page_or_notice(g, window, cx, p)
     } else {
         build_placeholder_page(sel, p)
     }

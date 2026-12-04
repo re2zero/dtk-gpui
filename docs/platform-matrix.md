@@ -24,11 +24,12 @@
 
 | crate | 依赖 | 可移植性 | 备注 |
 |---|---|---|---|
-| `dtk-gpui`（facade） | gpui-kit, icons, theme, widgets | ✅ 纯 Rust | |
+| `dtk-gpui`（facade） | gpui-kit, icons, theme, widgets | ✅ 纯 Rust | `webview` feature（默认关）按需引 `webview` crate |
 | `theme` | gpui-kit, serde_json | ✅ 纯 Rust | 调色板/尺寸纯计算 |
 | `icons` | gpui-kit, image, usvg, resvg | ✅ 纯 Rust | usvg/resvg 无系统库依赖；`lookup.rs` 的 XDG/DSG 系统图标链是 Linux 运行时增强（T11 会加开关） |
 | `widgets` | gpui-kit, log, serde_json, image, icons, theme | ✅ + Linux 门控 | `x11rb`/`raw-window-handle` 仅 `cfg(target_os = "linux")` |
-| `gallery` | gpui-kit, image, icons, theme, widgets | ✅ 纯 Rust | 运行时探测有优雅回退（见 §3） |
+| `webview`（M6/T1） | gpui-kit, gpui-webview, lb-wry, log, serde_json, theme, widgets | ⚠️ feature-gated | `gpui-webview` 0.11.0（随 gpui-kit 版本列车）；Linux 需系统包 libwebkit2gtk-4.1-dev / libgtk-3-dev（gate-platform 5/6 断言不泄漏出 webview crate）；macOS WKWebView / Windows WebView2 走系统框架无额外依赖；**运行仅 Linux X11/XWayland**（上游硬规则，见 §4） |
+| `gallery` | gpui-kit, image, icons, theme, widgets (+dtk-gpui feature `webview`) | ✅ 纯 Rust | `--features webview` 时 Linux 锁 X11 启动；无 feature 时 WebView 页灰置 |
 
 ## 3. 平台特定代码点清单（cfg 门控 / 运行时回退）
 
@@ -52,6 +53,11 @@
   圆角窗口机制，`WindowFrame` 的客户端 AA 圆角在三大平台均生效。
 - XShape 式整窗裁切是 X11 特有机制；Wayland/mac/win 依赖合成器/原生 API，
   客户端 AA 圆角兜底。
+- **webview（M6/T5）**：原生子视图不走 GPUI 渲染管线——其 bounds 内一切 GPUI
+  内容（弹层/tooltip/对话框）压不住网页且不可裁剪；页面持键盘时窗口报
+  inactive；GTK 整数缩放由上游 page zoom 补偿；Wayland 不支持（走 XWayland，
+  缩放发虚）；无 `filter:blur` 类合成效果、圆角不裁剪网页。详见
+  `webview/src/lib.rs` 上游五条硬规则与 `docs/portability.md` 定制入口节。
 
 ## 5. 验收与 CI 含义
 

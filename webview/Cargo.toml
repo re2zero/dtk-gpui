@@ -1,0 +1,15 @@
+[package]
+name = "webview"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "DTK web hosting: DtkWebView wrapper over gpui-webview (feature-gated, Linux X11)"
+
+[dependencies]
+gpui-kit.workspace = true
+gpui-webview.workspace = true
+lb-wry.workspace = true
+log = "0.4"
+serde_json.workspace = true
+theme = { path = "../theme" }
+widgets = { path = "../widgets" }

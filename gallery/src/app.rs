@@ -35,6 +35,10 @@ impl ThemeMode {
 pub(crate) struct Gallery {
     pub(crate) selected: usize,
     pub(crate) handle: gpui_kit::WeakEntity<Self>,
+    /// WebView 演示页实体（M6/T5，feature 门控）：惰性创建，重渲染复用——
+    /// 原生视图生命周期归 DtkWebView，不能随渲染重建。
+    #[cfg(feature = "webview")]
+    pub(crate) webview: Option<gpui_kit::Entity<dtk_gpui::webview::DtkWebView>>,
     // gallery 窗口壳：侧边栏开合 / 标题栏菜单 / 关于弹窗
     pub(crate) sidebar_visible: bool,
     pub(crate) menu_open: bool,
@@ -305,6 +309,8 @@ impl Gallery {
         let gallery = Self {
             selected,
             handle: cx.entity().downgrade(),
+            #[cfg(feature = "webview")]
+            webview: None,
             sidebar_visible: true,
             menu_open: false,
             about_modal: false,

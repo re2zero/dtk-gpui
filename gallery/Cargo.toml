@@ -11,6 +11,11 @@ image.workspace = true
 icons = { path = "../icons" }
 theme = { path = "../theme" }
 widgets = { path = "../widgets" }
+# M6/T5：web 承载演示走 facade 的 feature 透传（dtk-gpui/webview）
+dtk-gpui = { path = "..", optional = true }
+
+[features]
+webview = ["dep:dtk-gpui", "dtk-gpui/webview"]
 
 [[bin]]
 name = "gallery"

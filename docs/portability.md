@@ -28,6 +28,7 @@ cargo run -p gallery -- --smoke         # 无头冒烟：窗口渲染数秒后 e
 | 尺寸模式 | `DtkTheme::set_size_mode(cx, SizeMode::Compact/Normal)` | `D_DTK_SIZEMODE` 环境变量 |
 | 亮暗 | `DtkTheme::set_color_type(cx, ColorType::Dark)` | 浅色；gallery `--dark/--system` |
 | 缩放 | 唯一真值 `window.scale_factor()`；见 [hidpi.md](hidpi.md) | — |
+| web 承载（M6/T5，feature `webview` 默认关） | `dtk_gpui::webview`：`bridge::build/build_with`（URL）/ `build_html`（内嵌页）；`DtkWebView::set_locale`（`dtk:locale` 事件）/ `set_visible`（离树须显式 hide）/ 白名单 `NavWhitelist::allow_exact/allow_prefix`；能力桥 `BridgeOptions { ipc_hook, notification_hook }` | 无 URL 时 `bridge::build_html`；白名单基线 = 仅初始 URL（HTML 加载 = 拒绝一切导航）；`notification.push` 默认日志（宿主经 hook 对接真实通知面） |
 
 旧 API（`TAB_FONT_FAMILY`、`INPUT_DIALOG_OK_TEXT`、`APP_FONT_LINE_HEIGHT`…）
 `#[deprecated]` 保留一个里程碑后删除——渐进迁移策略见 design.md。
@@ -55,6 +56,22 @@ macOS/Windows 冒烟清单（窗口/字体/CJK/图标/FileDialog/HiDPI 125–200
 - 系统图标链与 XDG user-dirs 是 Linux 增强；其他平台内嵌集合 +
   known folders。
 - Windows 打包需自带 manifest（gpui-fast `windows-manifest-provided-by-host`）。
+- **webview（feature `webview`，M6/T5）已知 quirks**（上游固有限制，文档化不绕）：
+  - 原生子视图**盖住**其 bounds 内一切 GPUI 内容且不可裁剪（弹层/tooltip/
+    对话框压不住网页）；需要重叠时用独立窗口或 Popup 层；
+  - 页面持键盘时上游报窗口 inactive（影响 TitleBar 状态类逻辑）；点击页面
+    同时到达 GPUI（outside-click 弹层会关）；
+  - GTK 整数缩放，上游以 page zoom 补偿并覆盖应用自设 zoom；`--dtk-scale`
+    仅为 viewport 换算语义，不设 zoom；
+  - Wayland 不支持（`build` 直接报错），须 XWayland（缩放发虚）；Linux 需
+    `libwebkit2gtk-4.1-dev` + `libgtk-3-dev`（CI/gate 已接线；feature 默认关，
+    默认构建不拉此依赖图）；
+  - 无 `filter:blur` 类合成效果；圆角不裁剪网页内容；
+  - `set_theme`（prefers-color-scheme）在 Linux 是进程级
+    `gtk-application-prefer-dark-theme`，非单 webview 隔离。
+  - ipc 协议（`window.ipc.postMessage` ↔ `dtk:response`/`dtk:locale`
+    CustomEvent）详见 `webview/src/bridge/capability.rs` 模块文档；前端适配
+    模块对接位 = `BridgeOptions.ipc_hook`（tauri-compat shim 接口位）。
 
 ## 5. 分册索引
 

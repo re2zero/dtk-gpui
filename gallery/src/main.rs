@@ -155,9 +155,14 @@ fn main() {
         })
         .unwrap_or(0);
 
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .run(move |cx| {
+    // M6/T5：上游硬规则 4——webview 要求 X11/XWayland，feature 开启时（Linux）
+    // 锁 X11 启动；默认构建维持原入口不变。
+    #[cfg(all(feature = "webview", target_os = "linux"))]
+    let app = gpui_kit::platform::linux(gpui_kit::WindowingModes::X11)
+        .with_assets(gpui_kit::assets::Assets);
+    #[cfg(not(all(feature = "webview", target_os = "linux")))]
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    app.run(move |cx| {
             gpui_kit::init(cx);
             // M13：截图模式冻结动效最终态（with_animation / with_spring 直接渲染
             // 终态），保证回归截图逐像素可复现；交互模式保持动效。
