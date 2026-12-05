@@ -206,7 +206,6 @@ fn hex_digit(byte: u8) -> Option<u8> {
 mod tests {
     use super::*;
 
-    #[test]
     fn initial_url_and_origin() {
         let server = AssetServer::new("/tmp/dist", "index.html");
         assert_eq!(server.initial_url(), "dtkasset://localhost/index.html");
@@ -222,6 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn nested_entry_url_spa_and_prefix() {
+        // BitFun 式 dist 入口可能在子目录：URL/SPA 回退/同源前缀三层都要对。
+        let server = AssetServer::new("/tmp/dist", "app/shell/index.html");
+        assert_eq!(
+            server.initial_url(),
+            "dtkasset://localhost/app/shell/index.html"
+        );
+        assert_eq!(server.origin_prefix(), "dtkasset://localhost/");
+        assert_eq!(
+            server.resolve("/app/shell/index.html"),
+            Some(PathBuf::from("/tmp/dist/app/shell/index.html"))
+        );
+        // 无扩展名未命中仍回退到嵌套入口（不是根 index.html）。
+        assert_eq!(
+            server.resolve("/settings/workspace"),
+            Some(PathBuf::from("/tmp/dist/app/shell/index.html"))
+        );
+    }
+
+    #[test]
     fn rejects_traversal_and_absolute_paths() {
         let server = AssetServer::new("/tmp/dist", "index.html");
         assert_eq!(server.resolve("/../etc/passwd"), None);
@@ -229,6 +248,104 @@ mod tests {
         assert_eq!(server.resolve("/assets/%2e%2e/%2e%2e/etc/passwd"), None);
         assert_eq!(server.resolve("//etc/passwd"), None, "绝对路径");
         assert_eq!(server.resolve("/a%zz"), None, "非法转义");
+    }
+
+    #[test]
+    fn rejects_null_bytes_raw_and_encoded() {
+        // NUL 可截断路径（C 侧语义），原始与百分号编码形态都必须拒。
+        let server = AssetServer::new("/tmp/dist", "index.html");
+        assert_eq!(server.resolve("/index.html\0.evil"), None);
+        assert_eq!(server.resolve("/index.html%00.css"), None);
+        assert_eq!(server.resolve("/%00"), None);
+    }
+
+    #[test]
+    fn uppercase_hex_traversal_rejected() {
+        // hex 解码大小写不敏感，%2E 同样还原为 '.'——必须一并拒绝。
+        let server = AssetServer::new("/tmp/dist", "index.html");
+        assert_eq!(server.resolve("/assets/%2E%2E/secret"), None);
+        assert_eq!(server.resolve("/%2E%2E/etc/passwd"), None);
+    }
+
+    #[test]
+    fn empty_path_maps_to_entry() {
+        // 协议 handler 也可能收到空 path（无尾斜杠的 origin 形式）。
+        let server = AssetServer::new("/tmp/dist", "index.html");
+        assert_eq!(
+            server.resolve(""),
+            Some(PathBuf::from("/tmp/dist/index.html"))
+        );
+    }
+
+    #[test]
+    fn percent_decodes_utf8_filenames() {
+        // 构建产物可能含非 ASCII 文件名：%E4%BD%A0 = 你（UTF-8 三字节）。
+        let server = AssetServer::new("/tmp/dist", "index.html");
+        assert_eq!(
+            server.resolve("/assets/%E4%BD%A0%E5%A5%BD.json"),
+            Some(PathBuf::from("/tmp/dist/assets/你好.json"))
+        );
+    }
+
+    #[test]
+    fn respond_forbids_symlink_escape_and_bad_entry() {
+        use lb_wry::http::StatusCode;
+
+        #[cfg(unix)]
+        fn request(server: &AssetServer, path: &str) -> lb_wry::http::StatusCode {
+            let req = lb_wry::http::Request::builder()
+                .uri(format!("dtkasset://localhost{path}"))
+                .body(Vec::new())
+                .unwrap();
+            server.respond(req).status()
+        }
+
+        let root = std::env::temp_dir().join(format!("dtkasset-sym-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(root.join("assets"));
+        std::fs::write(root.join("index.html"), b"<html>ok</html>").unwrap();
+        std::fs::write(root.join("assets/app.js"), b"1").unwrap();
+        let secret = std::env::temp_dir().join(format!("dtkasset-secret-{}", std::process::id()));
+        std::fs::write(&secret, b"top secret").unwrap();
+
+        // 根内符号链接指向根外 → canonicalize 校验必须 403（穿越防线第二道）。
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, root.join("assets/leak.js")).unwrap();
+            std::os::unix::fs::symlink(root.join("assets/app.js"), root.join("assets/alias.js"))
+                .unwrap();
+            let server = AssetServer::new(&root, "index.html");
+            assert_eq!(
+                request(&server, "/assets/alias.js"),
+                StatusCode::OK,
+                "根内符号链接应放行"
+            );
+            assert_eq!(
+                request(&server, "/assets/leak.js"),
+                StatusCode::FORBIDDEN,
+                "根外符号链接必须拒"
+            );
+        }
+
+        // 入口本身带 ..（宿主侧配置错误）→ canonical 越界 → 403。
+        let evil = AssetServer::new(&root, "../secret.html");
+        std::fs::write(root.parent().unwrap().join("secret.html"), b"outside").unwrap();
+        let req = lb_wry::http::Request::builder()
+            .uri("dtkasset://localhost/")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(evil.respond(req).status(), StatusCode::FORBIDDEN);
+
+        // 根目录不存在 → 404（canonicalize 失败路径）。
+        let missing = AssetServer::new("/tmp/dtkasset-no-such-root", "index.html");
+        let req = lb_wry::http::Request::builder()
+            .uri("dtkasset://localhost/index.html")
+            .body(Vec::new())
+            .unwrap();
+        assert_eq!(missing.respond(req).status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_file(&secret);
+        let _ = std::fs::remove_file(root.parent().unwrap().join("secret.html"));
     }
 
     #[test]

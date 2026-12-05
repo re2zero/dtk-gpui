@@ -193,6 +193,39 @@ mod tests {
     }
 
     #[test]
+    fn classify_is_case_sensitive() {
+        // 方法名契约是精确匹配：大小写/空白变体走透传口/报错，不静默匹配内置能力。
+        assert_eq!(classify("Theme.get"), None);
+        assert_eq!(classify("THEME.GET"), None);
+        assert_eq!(classify("theme.get "), None, "尾随空白也是不同方法名");
+    }
+
+    #[test]
+    fn parse_ipc_tolerates_scalar_and_structured_fields() {
+        // params 非对象（标量/数组）原样透传——适配模块按约定取字段，桥不预判。
+        let req = parse_ipc(r#"{"id":1,"method":"demo.echo","params":"raw"}"#).unwrap();
+        assert_eq!(req.params, json!("raw"));
+        let req = parse_ipc(r#"{"id":2,"method":"demo.echo","params":[1,2]}"#).unwrap();
+        assert_eq!(req.params, json!([1, 2]));
+        // id 允许复合 JSON（数字/字符串之外的形状原样回传）。
+        let req = parse_ipc(r#"{"id":{"k":[1]},"method":"m"}"#).unwrap();
+        assert_eq!(req.id, json!({"k": [1]}));
+        let req = parse_ipc(r#"{"id":[7,"x"],"method":"m"}"#).unwrap();
+        assert_eq!(req.id, json!([7, "x"]));
+    }
+
+    #[test]
+    fn response_script_handles_object_ids_and_results() {
+        // id/result 为对象/数组时 JSON 字面量保持结构（不做字符串化）。
+        let script = response_script(&json!({"a":1}), &Ok(json!({"paths":["/x"]})));
+        assert!(script.contains(r#"id:{"a":1}"#), "{script}");
+        assert!(script.contains(r#"result:{"paths":["/x"]}"#), "{script}");
+        let script = response_script(&json!([1]), &Err("m>".into()));
+        assert!(script.contains(r#"id:[1]"#), "{script}");
+        assert!(script.contains(r#"error:"m>""#), "{script}");
+    }
+
+    #[test]
     fn open_file_params_defaults_and_overrides() {
         assert_eq!(
             parse_open_file_params(&Value::Null),

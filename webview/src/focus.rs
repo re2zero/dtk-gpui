@@ -326,4 +326,15 @@ mod tests {
         assert!(should_focus_webview(point(px(10.), px(10.)), &bounds));
         assert!(!should_focus_webview(point(px(110.), px(60.)), &bounds));
     }
+
+    #[test]
+    fn empty_bounds_never_focuses_webview() {
+        // 零尺寸 bounds（布局未就绪/完全滚出视野）不接焦点，落点永远出向。
+        let empty = Bounds::new(point(px(50.), px(50.)), size(px(0.), px(0.)));
+        assert!(!should_focus_webview(point(px(50.), px(50.)), &empty));
+        assert!(!should_focus_webview(point(px(0.), px(0.)), &empty));
+        // 负坐标落点同样不命中常规 bounds。
+        let bounds = bounds();
+        assert!(!should_focus_webview(point(px(-5.), px(20.)), &bounds));
+    }
 }
