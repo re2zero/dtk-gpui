@@ -372,6 +372,9 @@ fn ensure_connection(state: &mut EffectsState) -> Option<(&RustConnection, usize
     state.conn.as_ref().map(|(conn, screen)| (conn, *screen))
 }
 
+// 仅 Linux 实现：raw-window-handle 是 Linux 门控依赖。非 Linux 返回 None——
+// apply() 在设置完背景外观后于 `let Some(key)` 处提前返回，无 WM 区跟踪。
+#[cfg(target_os = "linux")]
 fn window_key(window: &Window) -> Option<WinKey> {
     // `Window` 有同名固有方法返回 gpui 的 AnyWindowHandle，必须用 trait
     // 限定调用拿 raw-window-handle（与 window_shape 一致）。
@@ -382,6 +385,11 @@ fn window_key(window: &Window) -> Option<WinKey> {
         RawWindowHandle::Wayland(handle) => Some(WinKey::Wayland(handle.surface.as_ptr() as usize)),
         _ => None,
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn window_key(_window: &Window) -> Option<WinKey> {
+    None
 }
 
 #[cfg(test)]
