@@ -59,8 +59,14 @@ macOS/Windows 冒烟清单（窗口/字体/CJK/图标/FileDialog/HiDPI 125–200
 - **webview（feature `webview`，M6/T5）已知 quirks**（上游固有限制，文档化不绕）：
   - 原生子视图**盖住**其 bounds 内一切 GPUI 内容且不可裁剪（弹层/tooltip/
     对话框压不住网页）；需要重叠时用独立窗口或 Popup 层；
-  - 页面持键盘时上游报窗口 inactive（影响 TitleBar 状态类逻辑）；点击页面
-    同时到达 GPUI（outside-click 弹层会关）；
+  - 页面持键盘时窗口报 inactive（TitleBar 状态类视觉，"单一 X 输入焦点"模型
+    的固有代价，点击 GPUI 内容即恢复）；点击页面同时到达 GPUI（outside-click
+    弹层会关）；
+  - **键盘焦点/IME 为本层接线**（上游缺失，`webview/src/focus.rs`，实测三处
+    GDK/X11 陷阱：焦点目标不能是 foreign 容器窗口、事件掩码必须走
+    `gdk::Window::set_events` 合并、GDK 不给子窗口派发 widget 级 focus 事件
+    须合成 FocusIn + IM notify——细节与手工验收配方见 [webview.md](webview.md)
+    §2）；Alt+Tab 回来后页面需重新点击聚焦；
   - GTK 整数缩放，上游以 page zoom 补偿并覆盖应用自设 zoom；`--dtk-scale`
     仅为 viewport 换算语义，不设 zoom；
   - Wayland 不支持（`build` 直接报错），须 XWayland（缩放发虚）；Linux 需
@@ -86,4 +92,5 @@ macOS/Windows 冒烟清单（窗口/字体/CJK/图标/FileDialog/HiDPI 125–200
 - 字体/CJK 回退/字重标定：[fonts.md](fonts.md)
 - 图标资产审计与许可证：[icon-assets.md](icon-assets.md)
 - HiDPI 语义与冒烟清单：[hidpi.md](hidpi.md)
+- web 承载层使用指南（创建入口/键盘焦点与 IME/演示验收）：[webview.md](webview.md)
 - 变更包（proposal/design/tasks）：`.relay/spec/cross-platform/`
