@@ -203,7 +203,8 @@ pub use buttons::{
 pub use combobox::{
     COMBO_ARROW_WIDTH, COMBO_DEFAULT_WIDTH, COMBO_ITEM_HEIGHT, COMBO_MAX_VISIBLE_ITEMS,
     COMBO_POPUP_GAP, COMBO_POPUP_PADDING, COMBO_POPUP_RADIUS, COMBO_TEXT_LEFT, COMBO_TEXT_RIGHT,
-    ComboBox, ComboBoxModel, ComboBoxState, combo_popup_shadow,
+    ComboBox, ComboBoxModel, ComboBoxState, EditableComboBox, EditableComboBoxState,
+    combo_popup_shadow,
 };
 pub use segmented::{
     SEGMENT_GAP, SEGMENT_HEIGHT, SEGMENT_MIN_WIDTH, SEGMENT_RADIUS, SEGMENT_TEXT_PADDING,

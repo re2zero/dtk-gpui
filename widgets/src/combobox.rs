@@ -18,10 +18,11 @@
 //! - 打开：`Up/Down/Home/End` 移动高亮；`Enter/Space` 确认并关闭；
 //!   `Escape` 关闭不确认。
 
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    canvas, deferred, div, point, px, App, Context, ElementId, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, PathBuilder, RenderOnce, SharedString, Window,
+    canvas, deferred, div, point, px, App, Context, ElementId, Entity, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, MouseButton, PathBuilder, RenderOnce, SharedString, Window,
 };
 
 use theme::color::DtkColor;
@@ -606,6 +607,309 @@ impl RenderOnce for ComboBox {
             .child(field)
             // 弹层延后到整棵树之后绘制（同 QComboBox 的弹出容器）：否则
             // 后续兄弟节点（表单下一行、页面其它卡片）会盖住展开的列表。
+            .children(popup.map(deferred))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 可编辑组合框（QComboBox setEditable(true)）
+// ---------------------------------------------------------------------------
+
+/// 可编辑组合框状态：行编辑 + 弹出列表模型。
+///
+/// DTK 的 DComboBox 在 `setEditable(true)` 时字段是 QLineEdit（可自由输入），
+/// 右侧箭头展开历史项。这里的文本真值在 [`InputState`] 里，列表模型只负责
+/// 开合/高亮/滚动；选中列表项时把文本写回输入框。
+pub struct EditableComboBoxState {
+    input: Entity<InputState>,
+    model: ComboBoxModel,
+    focus: FocusHandle,
+}
+
+impl EditableComboBoxState {
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        placeholder: impl Into<SharedString>,
+    ) -> Self {
+        let placeholder = placeholder.into();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        Self {
+            input,
+            model: ComboBoxModel::new(Vec::<SharedString>::new()),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// 文本输入实体（调用方用于读写值/聚焦）。
+    pub fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    /// 当前文本（可编辑字段的真值）。
+    pub fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+
+    /// 写入文本（打开对话框回填、列表项选中）。
+    pub fn set_text(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    /// 候选项（已有分组名等）。
+    pub fn items(&self) -> &[SharedString] {
+        self.model.items()
+    }
+
+    /// 替换候选项；打开态下高亮/滚动窗口跟随收敛。
+    pub fn set_items<I: Into<SharedString>>(&mut self, items: Vec<I>) -> bool {
+        self.model.set_items(items)
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.model.is_open()
+    }
+
+    pub fn highlight(&self) -> Option<usize> {
+        self.model.highlight()
+    }
+
+    pub fn popup_offset(&self) -> usize {
+        self.model.popup_offset()
+    }
+
+    pub fn scroll_popup(&mut self, delta: isize) -> bool {
+        self.model.scroll_popup(delta)
+    }
+
+    /// 列表项鼠标确认：写回文本并关闭弹层。
+    fn select_index(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let text = self.model.items().get(index).cloned();
+        let changed = self.model.select(index);
+        if let Some(text) = text {
+            self.input
+                .update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        changed
+    }
+
+    /// 键盘 Enter 确认高亮项（写回文本）。
+    fn accept_highlight(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.model.highlight() else {
+            return self.model.set_open(false);
+        };
+        self.select_index(index, window, cx)
+    }
+
+    /// 键盘：Down 展开；展开后 Up/Down/Home/End 移动高亮、Enter 确认、
+    /// Escape 关闭（QComboBox 可编辑态语义）。
+    fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let changed = if !self.model.is_open() {
+            matches!(key, "down") && self.model.set_open(true)
+        } else {
+            match key {
+                "up" | "down" | "home" | "end" => {
+                    self.model.handle_key(key);
+                    true
+                }
+                "enter" => self.accept_highlight(window, cx),
+                "escape" => self.model.set_open(false),
+                _ => false,
+            }
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+}
+
+/// 可编辑组合框：DLineEdit 形态字段 + 右侧箭头 + 候选项弹层。
+#[derive(Clone, gpui_kit::IntoElement)]
+pub struct EditableComboBox {
+    id: ElementId,
+    state: Entity<EditableComboBoxState>,
+    width: f64,
+}
+
+impl EditableComboBox {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<EditableComboBoxState>) -> Self {
+        Self {
+            id: id.into(),
+            state: state.clone(),
+            width: COMBO_DEFAULT_WIDTH,
+        }
+    }
+
+    /// 字段宽度（默认 200；弹层与字段同宽）。
+    pub fn width(mut self, width: f64) -> Self {
+        self.width = width.max(COMBO_ARROW_WIDTH + COMBO_TEXT_LEFT + COMBO_TEXT_RIGHT);
+        self
+    }
+}
+
+impl RenderOnce for EditableComboBox {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (input, items, open, highlight, popup_offset, focus) = {
+            let s = self.state.read(cx);
+            (
+                s.input.clone(),
+                s.items().to_vec(),
+                s.is_open(),
+                s.highlight(),
+                s.popup_offset(),
+                s.focus.clone(),
+            )
+        };
+        let p = cx.dtk_palette().clone();
+        let (h, _, _) = button_geometry(cx);
+        let id = self.id.clone();
+        let text_color = p.window_text().to_hsla();
+        let input_focus = Focusable::focus_handle(input.read(cx), cx);
+
+        let state_toggle = self.state.clone();
+        let toggle_focus = input_focus.clone();
+        let arrow = div()
+            .id(child_id(&id, "arrow"))
+            .w(px(COMBO_ARROW_WIDTH as f32))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                cx.stop_propagation();
+                window.focus(&toggle_focus, cx);
+                state_toggle.update(cx, |s, cx| {
+                    if s.model.toggle_open() {
+                        cx.notify();
+                    }
+                });
+            })
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let cx_ = f32::from(bounds.origin.x) + f32::from(bounds.size.width) / 2.0;
+                        let cy_ = f32::from(bounds.origin.y) + f32::from(bounds.size.height) / 2.0;
+                        let mut path = PathBuilder::stroke(px(1.5));
+                        path.move_to(point(px(cx_ - 5.0), px(cy_ - 2.5)));
+                        path.line_to(point(px(cx_), px(cy_ + 2.5)));
+                        path.line_to(point(px(cx_ + 5.0), px(cy_ - 2.5)));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, text_color);
+                        }
+                    },
+                )
+                .size_full(),
+            );
+
+        let field = crate::inputs::line_edit(&input, cx)
+            .suffix(arrow)
+            .w(px(self.width as f32));
+
+        let popup = open.then(|| {
+            let state_row = self.state.clone();
+            let row_focus = input_focus.clone();
+            let rows = items
+                .iter()
+                .skip(popup_offset)
+                .take(COMBO_MAX_VISIBLE_ITEMS)
+                .enumerate()
+                .map(|(i, text)| {
+                    let index = popup_offset + i;
+                    let is_hl = highlight == Some(index);
+                    let state = state_row.clone();
+                    let row_id = child_id(&id, SharedString::from(format!("item-{i}")));
+                    let bg = p.item_background().to_hsla();
+                    let hover_bg = p.obvious_background().to_hsla();
+                    let row_focus = row_focus.clone();
+                    div()
+                        .id(row_id)
+                        .a11y_role(a11y::Role::ListBoxOption)
+                        .a11y_id(a11y::id("editable_combobox_option", &format!("{}-{i}", id)))
+                        .a11y_label(text.clone())
+                        .aria_position_in_set(index + 1)
+                        .aria_size_of_set(items.len())
+                        .h(px(COMBO_ITEM_HEIGHT as f32))
+                        .px(px(COMBO_TEXT_LEFT as f32))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_ellipsis()
+                        .cursor_pointer()
+                        .when(is_hl, |d| d.bg(bg))
+                        .hover(move |s| s.bg(hover_bg))
+                        .child(text.clone())
+                        .on_mouse_down(MouseButton::Left, move |_event, window, cx| {
+                            cx.stop_propagation();
+                            window.focus(&row_focus, cx);
+                            state.update(cx, |s, cx| {
+                                if s.select_index(index, window, cx) {
+                                    cx.notify();
+                                }
+                            });
+                        })
+                });
+
+            let state_scroll = self.state.clone();
+            div()
+                .id(child_id(&id, "popup"))
+                .a11y_role(a11y::Role::ListBox)
+                .absolute()
+                .left_0()
+                .top(px(f32::from(h) + COMBO_POPUP_GAP as f32))
+                .w(px(self.width as f32))
+                .p(px(COMBO_POPUP_PADDING as f32))
+                .flex()
+                .flex_col()
+                .rounded(px(COMBO_POPUP_RADIUS as f32))
+                .bg(p.window().to_hsla())
+                .border_1()
+                .border_color(p.frame_border().to_hsla())
+                .shadow(vec![combo_popup_shadow()])
+                .when(items.len() > COMBO_MAX_VISIBLE_ITEMS, |d| {
+                    d.on_scroll(move |event, _, cx| {
+                        let dy = match event.delta {
+                            gpui_kit::ScrollDelta::Pixels(point) => {
+                                f64::from(point.y) / COMBO_ITEM_HEIGHT
+                            }
+                            gpui_kit::ScrollDelta::Lines(lines) => f64::from(lines.y),
+                        };
+                        if dy == 0.0 {
+                            return;
+                        }
+                        state_scroll.update(cx, |s, cx| {
+                            if s.model.scroll_popup(-dy.round() as isize) {
+                                cx.notify();
+                            }
+                        });
+                        cx.stop_propagation();
+                    })
+                })
+                .children(rows)
+        });
+
+        div()
+            .id(child_id(&self.id, "root"))
+            .relative()
+            .w(px(self.width as f32))
+            .track_focus(&focus)
+            // 键盘事件从聚焦的 Input 冒泡到根容器：Down 展开、Enter 确认，
+            // 与 QComboBox 可编辑态一致（Input 不拦截这些导航键）。
+            .on_key_down(window.listener_for(&self.state, EditableComboBoxState::on_key_down))
+            .child(field)
             .children(popup.map(deferred))
     }
 }
