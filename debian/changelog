@@ -1,3 +1,23 @@
+dtk-gpui (0.2.0) unstable; urgency=medium
+
+  * Webview: new web-hosting subsystem (feature-gated dtk-gpui/webview) —
+    DtkWebView wrapper over gpui-webview with DTK theme/locale/i18n bridge,
+    window.dtk capability bridge (dialog/notification/ipc hook), navigation
+    whitelist, dtkasset:// custom-protocol asset server with SPA fallback
+    and traversal/symlink hardening; keyboard-focus wiring restores text
+    input and Chinese IME (fcitx5 verified) on Linux X11; gallery WebView
+    demo page (input/IME bench, ipc roundtrip, host event push).
+  * Widgets: CometProgress (hui-guang) progress bar; window-effects
+    compositor/blur capability probing with top-window transparent blur;
+    combobox popup scrolling, keyboard following and deferred draw fix;
+    tabbar drag-out/context-menu callbacks with width clamps;
+    key-sequence-edit customisable recording hint.
+  * CI: raw_window_handle/window_key gated to linux (three-platform green);
+    perf gate tripwire updated to sync_effects_playing; boundary tests for
+    asset traversal, whitelist schemes and focus decisions.
+
+ -- re2zero <yangwu@uniontech.com>  Sat, 05 Dec 2026 18:13:31 +0800
+
 dtk-gpui (0.1.2) unstable; urgency=medium
 
   * Icons: embedded set switched to Lucide 1.86 (ISC), 91 glyphs with
