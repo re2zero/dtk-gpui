@@ -51,8 +51,16 @@ impl NavWhitelist {
     }
 
     /// 运行期放行一个前缀（整段 starts_with，如 `https://example.com/app/`）。
+    ///
+    /// 空/纯空白前缀会被忽略并告警：`starts_with("")` 恒真，等价放行一切导航，
+    /// 而白名单基线是"默认全拒"——静默接受会一脚踩穿安全模型。
     pub fn allow_prefix(&self, prefix: impl Into<String>) {
-        self.prefixes.lock().unwrap().push(prefix.into());
+        let prefix = prefix.into();
+        if prefix.trim().is_empty() {
+            log::warn!("DtkWebView: allow_prefix 拒绝空前缀（等价放行一切导航）");
+            return;
+        }
+        self.prefixes.lock().unwrap().push(prefix);
     }
 
     /// 是否放行该 URL。
@@ -331,5 +339,55 @@ mod tests {
         let cloned = wl.clone();
         wl.allow_exact("https://example.com/b");
         assert!(cloned.allows("https://example.com/b"));
+    }
+
+    #[test]
+    fn dangerous_schemes_denied_by_default() {
+        // scheme 攻击面：默认基线必须全拒，只能经 allow_exact/prefix 显式放行。
+        let wl = NavWhitelist::with_initial("https://example.com/app/");
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html;base64,PHNjcmlwdD4=",
+            "vbscript:msgbox(1)",
+            "file:///etc/passwd",
+            "about:blank",
+        ] {
+            assert!(!wl.allows(url), "{url} 不应被默认放行");
+        }
+    }
+
+    #[test]
+    fn matching_is_case_sensitive() {
+        // 精确/前缀匹配是纯字符串：大小写不同即拒（不猜 scheme/host 归一）。
+        let wl = NavWhitelist::with_initial("https://example.com/app/");
+        assert!(!wl.allows("HTTPS://EXAMPLE.COM/app/"));
+        assert!(!wl.allows("https://Example.com/app/"));
+        wl.allow_prefix("https://cdn.example.org/A/");
+        assert!(wl.allows("https://cdn.example.org/A/x.js"));
+        assert!(!wl.allows("https://cdn.example.org/a/x.js"));
+    }
+
+    #[test]
+    fn query_and_fragment_changes_denied() {
+        // 初始 URL 带 query 时，fragment/query 变体仍是不同字符串 → 拒。
+        // SPA 需要同源导航就走 allow_prefix（AssetDir 基线即此形态）。
+        let wl = NavWhitelist::with_initial("https://example.com/app?token=1");
+        assert!(wl.allows("https://example.com/app?token=1"));
+        assert!(!wl.allows("https://example.com/app?token=1#main"));
+        assert!(!wl.allows("https://example.com/app?token=2"));
+        assert!(!wl.allows("https://example.com/app"));
+    }
+
+    #[test]
+    fn empty_prefix_is_rejected_not_wildcard() {
+        // starts_with("") 恒真——空前缀若静默入列等价放行一切导航，必须防护。
+        let wl = NavWhitelist::with_initial("https://example.com/");
+        wl.allow_prefix("");
+        wl.allow_prefix("   ");
+        assert!(!wl.allows("https://evil.example.org/anything"));
+        assert!(!wl.allows("file:///etc/passwd"));
+        // 合法前缀不受影响。
+        wl.allow_prefix("https://example.com/assets/");
+        assert!(wl.allows("https://example.com/assets/app.js"));
     }
 }
