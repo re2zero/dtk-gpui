@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::{App, Entity, PathPromptOptions, Window};
 use gpui_webview::WebViewHandle;
 use lb_wry::PageLoadEvent;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use theme::{ActiveDtkTheme, DtkTheme};
 
 use crate::dtk_web_view::{DtkWebView, NavWhitelist};
@@ -150,8 +150,14 @@ fn assemble(
     cx: &mut App,
 ) -> lb_wry::Result<Entity<DtkWebView>> {
     let (initial_content, whitelist) = match &load {
-        BridgeLoad::Url(url) => (lb_wry::WebViewBuilder::new().with_url(url.clone()), NavWhitelist::with_initial(url.clone())),
-        BridgeLoad::Html(html) => (lb_wry::WebViewBuilder::new().with_html(html.clone()), html_baseline_whitelist()),
+        BridgeLoad::Url(url) => (
+            lb_wry::WebViewBuilder::new().with_url(url.clone()),
+            NavWhitelist::with_initial(url.clone()),
+        ),
+        BridgeLoad::Html(html) => (
+            lb_wry::WebViewBuilder::new().with_html(html.clone()),
+            html_baseline_whitelist(),
+        ),
         BridgeLoad::AssetDir(server) => {
             let url = server.initial_url();
             let whitelist = NavWhitelist::with_initial(url.clone());
@@ -161,10 +167,9 @@ fn assemble(
             (
                 lb_wry::WebViewBuilder::new()
                     .with_url(url)
-                    .with_custom_protocol(
-                        assets::ASSET_SCHEME.to_string(),
-                        move |_id, request| server.respond(request),
-                    ),
+                    .with_custom_protocol(assets::ASSET_SCHEME.to_string(), move |_id, request| {
+                        server.respond(request)
+                    }),
                 whitelist,
             )
         }

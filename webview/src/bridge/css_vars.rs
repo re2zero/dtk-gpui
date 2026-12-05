@@ -34,8 +34,14 @@ const COLOR_TOKENS: &[(&str, fn(&Palette) -> DtkColor)] = &[
     ("--dtk-color-text-warning", Palette::text_warning),
     ("--dtk-color-item-background", Palette::item_background),
     ("--dtk-color-frame-border", Palette::frame_border),
-    ("--dtk-color-frame-shadow-border", Palette::frame_shadow_border),
-    ("--dtk-color-obvious-background", Palette::obvious_background),
+    (
+        "--dtk-color-frame-shadow-border",
+        Palette::frame_shadow_border,
+    ),
+    (
+        "--dtk-color-obvious-background",
+        Palette::obvious_background,
+    ),
 ];
 
 /// 桥的纯输入快照：装配层从 `DtkTheme`/`Window` 采样得到，纯函数吃它产脚本。
@@ -149,8 +155,8 @@ fn js_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use theme::palette::standard_palette;
     use theme::ColorType;
+    use theme::palette::standard_palette;
 
     fn input(palette: Palette) -> CssVarsInput {
         CssVarsInput {
@@ -226,8 +232,14 @@ mod tests {
             css_font_family(Some("Noto Sans CJK SC")),
             "'Noto Sans CJK SC', system-ui, sans-serif"
         );
-        assert_eq!(css_font_family(Some("it's")), "'it\\'s', system-ui, sans-serif");
-        assert_eq!(css_mono_family(Some("a\\b")), "'a\\\\b', ui-monospace, monospace");
+        assert_eq!(
+            css_font_family(Some("it's")),
+            "'it\\'s', system-ui, sans-serif"
+        );
+        assert_eq!(
+            css_mono_family(Some("a\\b")),
+            "'a\\\\b', ui-monospace, monospace"
+        );
     }
 
     #[test]
@@ -243,4 +255,3 @@ mod tests {
         assert!(evil.contains("x\\');"));
     }
 }
-

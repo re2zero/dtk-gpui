@@ -86,7 +86,11 @@ impl AssetServer {
     pub fn respond(&self, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
         let path = request.uri().path();
         let Some(file) = self.resolve(path) else {
-            return response(StatusCode::FORBIDDEN, "text/plain; charset=utf-8", b"forbidden".to_vec());
+            return response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                b"forbidden".to_vec(),
+            );
         };
         let canonical_root = match std::fs::canonicalize(&*self.root) {
             Ok(root) => root,
@@ -97,21 +101,25 @@ impl AssetServer {
             Err(_) => return not_found(),
         };
         if !canonical_file.starts_with(&canonical_root) {
-            return response(StatusCode::FORBIDDEN, "text/plain; charset=utf-8", b"forbidden".to_vec());
+            return response(
+                StatusCode::FORBIDDEN,
+                "text/plain; charset=utf-8",
+                b"forbidden".to_vec(),
+            );
         }
         match std::fs::read(&canonical_file) {
-            Ok(body) => response(
-                StatusCode::OK,
-                content_type_for(&canonical_file),
-                body,
-            ),
+            Ok(body) => response(StatusCode::OK, content_type_for(&canonical_file), body),
             Err(_) => not_found(),
         }
     }
 }
 
 fn not_found() -> Response<Cow<'static, [u8]>> {
-    response(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", b"not found".to_vec())
+    response(
+        StatusCode::NOT_FOUND,
+        "text/plain; charset=utf-8",
+        b"not found".to_vec(),
+    )
 }
 
 fn response(
@@ -203,7 +211,10 @@ mod tests {
         let server = AssetServer::new("/tmp/dist", "index.html");
         assert_eq!(server.initial_url(), "dtkasset://localhost/index.html");
         assert_eq!(server.origin_prefix(), "dtkasset://localhost/");
-        assert_eq!(server.resolve("/"), Some(PathBuf::from("/tmp/dist/index.html")));
+        assert_eq!(
+            server.resolve("/"),
+            Some(PathBuf::from("/tmp/dist/index.html"))
+        );
         assert_eq!(
             server.resolve("/index.html"),
             Some(PathBuf::from("/tmp/dist/index.html"))
@@ -227,22 +238,46 @@ mod tests {
         std::fs::write(root.join("index.html"), b"<html></html>").unwrap();
         std::fs::write(root.join("assets/app.js"), b"console.log(1)").unwrap();
         let server = AssetServer::new(&root, "index.html");
-        assert_eq!(server.resolve("/assets/app.js"), Some(root.join("assets/app.js")));
+        assert_eq!(
+            server.resolve("/assets/app.js"),
+            Some(root.join("assets/app.js"))
+        );
         // 无扩展名未命中 → SPA 回退入口。
-        assert_eq!(server.resolve("/settings/workspace"), Some(root.join("index.html")));
+        assert_eq!(
+            server.resolve("/settings/workspace"),
+            Some(root.join("index.html"))
+        );
         // 有扩展名未命中 → 原样（respond 给 404）。
-        assert_eq!(server.resolve("/assets/missing.js"), Some(root.join("assets/missing.js")));
+        assert_eq!(
+            server.resolve("/assets/missing.js"),
+            Some(root.join("assets/missing.js"))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn mime_by_extension() {
-        assert_eq!(content_type_for(Path::new("a.html")), "text/html; charset=utf-8");
-        assert_eq!(content_type_for(Path::new("a.js")), "text/javascript; charset=utf-8");
-        assert_eq!(content_type_for(Path::new("a.mjs")), "text/javascript; charset=utf-8");
-        assert_eq!(content_type_for(Path::new("a.css")), "text/css; charset=utf-8");
+        assert_eq!(
+            content_type_for(Path::new("a.html")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("a.js")),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("a.mjs")),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(
+            content_type_for(Path::new("a.css")),
+            "text/css; charset=utf-8"
+        );
         assert_eq!(content_type_for(Path::new("a.woff2")), "font/woff2");
         assert_eq!(content_type_for(Path::new("a.wasm")), "application/wasm");
-        assert_eq!(content_type_for(Path::new("a.unknown")), "application/octet-stream");
+        assert_eq!(
+            content_type_for(Path::new("a.unknown")),
+            "application/octet-stream"
+        );
     }
 }

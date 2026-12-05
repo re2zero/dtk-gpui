@@ -20,7 +20,7 @@
 //! 本文件全部为纯逻辑（解析/分类/应答脚本生成），单测覆盖；宿主分发在
 //! [`super`] 的 `dispatch_ipc`。
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 响应事件名：宿主 → 页面的 `{id, result|error}` 回程通道。
 pub const RESPONSE_EVENT: &str = "dtk:response";
@@ -150,7 +150,8 @@ pub fn event_script(event: &str, payload: &Value) -> String {
 /// 必须转义。
 fn json_literal(value: &Value) -> String {
     let s = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
-    s.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+    s.replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 #[cfg(test)]
@@ -183,7 +184,10 @@ mod tests {
         assert_eq!(classify("theme.get"), Some(Method::ThemeGet));
         assert_eq!(classify("locale.get"), Some(Method::LocaleGet));
         assert_eq!(classify("dialog.openFile"), Some(Method::DialogOpenFile));
-        assert_eq!(classify("notification.push"), Some(Method::NotificationPush));
+        assert_eq!(
+            classify("notification.push"),
+            Some(Method::NotificationPush)
+        );
         assert_eq!(classify("fs.read"), None);
         assert_eq!(classify(""), None);
     }
@@ -249,7 +253,10 @@ mod tests {
         let script = event_script("host.ready", &json!({"origin": "dtkasset://localhost"}));
         assert!(script.contains("dtk:event"), "{script}");
         assert!(script.contains(r#"event":"host.ready""#), "{script}");
-        assert!(script.contains(r#""payload":{"origin":"dtkasset://localhost"}"#), "{script}");
+        assert!(
+            script.contains(r#""payload":{"origin":"dtkasset://localhost"}"#),
+            "{script}"
+        );
         assert!(script.starts_with("(function(){"), "{script}");
         assert!(script.ends_with(")();"), "{script}");
     }
