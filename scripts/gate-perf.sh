@@ -9,7 +9,8 @@
 #      - icons 栅格化缓存（state.pixmap，FileDialog/Icons 93%→<0.5% CPU）
 #      - 标题栏字形 dpr 键控缓存（static CACHE）
 #      - gallery 图标样本 OnceLock 缓存
-#      - 水波可见性门控（sync_water_playing，30fps 常驻重绘消除）
+#      - 进度特效可见性门控（sync_effects_playing：水波+慧光 30/60fps 常驻
+#        重绘消除；9472eb6 起 sync_water_playing 泛化为此名）
 #      - LCD 缓存键含 scale.to_bits()
 #   3. 空闲 CPU 采样（Linux + 有显示环境才跑）：gallery 空闲窗口 2s 内的
 #      /proc/<pid>/stat CPU 时间占比 < 8%（单核；与 gpui-kit/ely demo 基线对齐）
@@ -40,7 +41,7 @@ check_tripwires() {
   grep -q 'state.pixmap(' "$root/icons/src/lookup.rs" || miss+=("icons 栅格化缓存(state.pixmap)")
   grep -q 'static CACHE' "$root/widgets/src/window.rs" || miss+=("标题栏字形缓存(static CACHE)")
   grep -q 'OnceLock' "$root/gallery/src/pages/icons.rs" || miss+=("gallery 图标样本缓存(OnceLock)")
-  grep -q 'sync_water_playing' "$root/gallery/src/app.rs" || miss+=("水波可见性门控(sync_water_playing)")
+  grep -q 'sync_effects_playing' "$root/gallery/src/app.rs" || miss+=("进度特效可见性门控(sync_effects_playing)")
   grep -q 'scale.to_bits()' "$root/gallery/src/pages/lcdnumber.rs" || miss+=("LCD 缓存键(scale.to_bits)")
   if [[ ${#miss[@]} -gt 0 ]]; then
     printf '缺绊线: %s\n' "${miss[*]}"
