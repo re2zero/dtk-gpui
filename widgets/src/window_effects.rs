@@ -25,6 +25,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use gpui_kit::{App, Window, WindowBackgroundAppearance};
+// raw-window-handle 是 widgets 的 Linux 门控依赖（Cargo.toml cfg 段）；
+// 本文件的 wry 句柄转换只走 Linux 分支（非 Linux 全是 stub）。
+#[cfg(target_os = "linux")]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(target_os = "linux")]
