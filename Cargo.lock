@@ -8497,13 +8497,17 @@ dependencies = [
 name = "webview"
 version = "0.1.2"
 dependencies = [
+ "gdkx11",
  "gpui-kit",
  "gpui-webview",
+ "gtk",
  "lb-wry",
  "log",
  "serde_json",
  "theme",
+ "webkit2gtk",
  "widgets",
+ "x11",
 ]
 
 [[package]]

@@ -13,3 +13,14 @@ log = "0.4"
 serde_json.workspace = true
 theme = { path = "../theme" }
 widgets = { path = "../widgets" }
+
+# Linux 焦点接线（focus.rs）：X 输入焦点进入 wry 容器子窗口，页面键盘/IME 才
+# 有输入可收。版本与 BitFun 统一 lock 同列车：desktop Tauri 链钉 2.0.2，锁内
+# 只能存在一个 semver 兼容版本，故这里 ^2.0 随统一解析（勿再钉 =2.0.1，会把
+# BitFun workspace 的 cargo 解析顶爆）。gate-platform 5/6：这些系统依赖只许
+# 出现在本 crate。
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+gdkx11 = "0.18"
+webkit2gtk = { version = "^2.0", features = ["v2_38"] }
+x11 = { version = "2.21", features = ["xlib"] }

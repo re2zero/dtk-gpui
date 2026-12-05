@@ -17,11 +17,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui_kit::{prelude::*, App, Entity, Render, Subscription, Window};
+use gpui_kit::{
+    App, Entity, MouseDownEvent, Render, Subscription, Window, canvas, div, prelude::*,
+};
 use gpui_webview::WebView;
 use lb_wry::WebViewBuilder;
 
 use crate::bridge::{self, css_vars};
+use crate::focus::WebviewFocus;
 
 /// 白名单导航基线：默认仅放行初始 URL，`allow_exact` / `allow_prefix` 显式放宽。
 ///
@@ -93,6 +96,8 @@ pub struct DtkWebView {
     locale: Option<String>,
     /// 桥的保活订阅（主题观察等）。
     subscriptions: Vec<Subscription>,
+    /// Linux 键盘焦点接线（页面可输入/IME 的前提；见 [`crate::focus`]）。
+    focus: WebviewFocus,
 }
 
 impl DtkWebView {
@@ -121,6 +126,8 @@ impl DtkWebView {
         cx: &mut App,
     ) -> lb_wry::Result<Entity<Self>> {
         let webview = WebView::build(builder, window, cx)?;
+        // 键盘焦点接线要在 build 之后（wry 容器子窗口此时已存在）。
+        let focus = WebviewFocus::wire(webview.raw(), window);
         let webview = cx.new(|_| webview);
         let scale = f64::from(window.scale_factor());
         Ok(cx.new(|_| Self {
@@ -129,6 +136,7 @@ impl DtkWebView {
             scale,
             locale: None,
             subscriptions: Vec::new(),
+            focus,
         }))
     }
 
@@ -241,14 +249,30 @@ impl DtkWebView {
 }
 
 impl Render for DtkWebView {
-    fn render(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let web = self.webview.clone();
         // 委托上游 Render（div.track_focus + canvas 记 bounds + WebViewElement
-        // prepaint 同步几何/裁剪/缩放），本层不重复接线。
-        self.webview.clone()
+        // prepaint 同步几何/裁剪/缩放），本层不重复接线；额外窗口级鼠标监听做
+        // 键盘焦点同步（paint 期注册 → canvas 回调内合法；见 crate::focus）。
+        div()
+            .size_full()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let focus = focus.clone();
+                        let web = web.clone();
+                        window.on_mouse_event(move |event: &MouseDownEvent, _, _, cx| {
+                            let bounds = web.read(cx).bounds();
+                            focus.sync(event.position, &bounds);
+                        });
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(self.webview.clone())
     }
 }
 

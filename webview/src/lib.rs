@@ -22,12 +22,20 @@
 //! 5. **`gpui-fast` feature 必须两 crate 成对一致**：gpui-kit 与 gpui-webview
 //!    只开一边无法编译。
 //!
+//! # 键盘焦点（本层补的上游缺口）
+//!
+//! 上游只转发了鼠标与失焦归还，键盘焦点链路缺失：X 输入焦点从不进入 wry 容器
+//! 子窗口，页面（含 IME 中文）收不到键盘输入。[`DtkWebView`] 在构建期经
+//! `focus` 模块双向接线（点击进页面 → 焦点交容器；点外 → 还 GPUI 顶层），
+//! 细节与已知边界见 [`focus`]。
+//!
 //! # 平台系统依赖（Linux）
 //!
 //! `libwebkit2gtk-4.1-dev` + `libgtk-3-dev`（feature 默认关，默认构建不拉此图）。
 
 pub mod bridge;
 mod dtk_web_view;
+mod focus;
 
 pub use bridge::css_vars;
 pub use dtk_web_view::{DtkWebView, NavWhitelist};
