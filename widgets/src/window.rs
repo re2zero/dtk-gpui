@@ -68,9 +68,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     canvas, div, img, linear_color_stop, linear_gradient, point, px, AnyElement, App, BoxShadow,
-    CursorStyle, ElementId, IntoElement, MouseButton, MouseMoveEvent, PathBuilder,
+    CursorStyle, ElementId, IntoElement, MouseButton, MouseMoveEvent, PathBuilder, Pixels,
     RenderImage, RenderOnce, SharedString, Window,
 };
 use image::ImageDecoder as _;
@@ -1574,8 +1575,14 @@ pub struct TitlebarMenu {
     items: Vec<TitlebarMenuItem>,
     on_item: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
     on_hover_item: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    on_hover_leaf: Option<Rc<dyn Fn(usize, bool, &mut Window, &mut App)>>,
     open_submenu: Option<usize>,
     submenu_left: bool,
+    /// 面板在窗口中的顶边（`QMenu::exec(pos)` 的 y）。子菜单按它做纵向
+    /// 翻转：下方空间不足时上移，避免超出窗口被裁掉。
+    anchor_y: Pixels,
+    /// 面板内容的最大高度；超出时纵向滚动（QMenu 项过多时的滚动箭头语义）。
+    max_height: Option<Pixels>,
     on_close_submenu: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     on_hover_change: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
 }
@@ -1590,8 +1597,11 @@ impl TitlebarMenu {
             items: Vec::new(),
             on_item: None,
             on_hover_item: None,
+            on_hover_leaf: None,
             open_submenu: None,
             submenu_left: false,
+            anchor_y: px(0.),
+            max_height: None,
             on_close_submenu: None,
             on_hover_change: None,
         }
@@ -1619,6 +1629,19 @@ impl TitlebarMenu {
         self
     }
 
+    /// 悬停进入/离开叶子项（无子菜单的项）。
+    ///
+    /// QMenu 的 `hovered(QAction*)` 对所有可选动作都生效：主题菜单用它做
+    /// 悬停预览（进入套用配色、离开还原）。子菜单面板里的叶子项同样回调，
+    /// 参数是 `TitlebarMenuItem::action`。
+    pub fn on_hover_leaf(
+        mut self,
+        cb: impl Fn(usize, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_hover_leaf = Some(Rc::new(cb));
+        self
+    }
+
     /// 当前展开的顶级子菜单下标（由调用方状态驱动，保证移入子菜单时不收起）。
     pub fn open_submenu(mut self, index: Option<usize>) -> Self {
         self.open_submenu = index;
@@ -1629,6 +1652,18 @@ impl TitlebarMenu {
     /// 菜单按钮位于窗口右端时必须开启，否则子菜单会被窗口边缘裁掉。
     pub fn submenu_left(mut self, left: bool) -> Self {
         self.submenu_left = left;
+        self
+    }
+
+    /// 面板在窗口中的顶边坐标；子菜单据此做纵向翻转（QMenu 语义）。
+    pub fn anchor_y(mut self, y: Pixels) -> Self {
+        self.anchor_y = y;
+        self
+    }
+
+    /// 面板内容最大高度，超出时纵向滚动。
+    pub fn max_height(mut self, height: Pixels) -> Self {
+        self.max_height = Some(height);
         self
     }
 
@@ -1713,10 +1748,12 @@ impl RenderOnce for TitlebarMenu {
         let id = self.id.clone();
         let on_item = self.on_item.clone();
         let on_hover_item = self.on_hover_item.clone();
+        let on_hover_leaf = self.on_hover_leaf.clone();
         let on_close_submenu = self.on_close_submenu.clone();
         let on_hover_change = self.on_hover_change.clone();
         let open_submenu = self.open_submenu;
         let submenu_left = self.submenu_left;
+        let anchor_y = self.anchor_y;
         let size_mode = cx.dtk_theme().size_mode();
 
         // chameleon `CT_MenuItem::sizeHint` 的宽度公式：面板宽按项表逐项
@@ -1731,8 +1768,11 @@ impl RenderOnce for TitlebarMenu {
         );
 
         let mut column = div().flex().flex_col().py(px(MENU_PADDING_Y as f32));
+        // 当前项在面板内的顶边（分隔线也占高）：子菜单纵向翻转要用。
+        let mut row_top = MENU_PADDING_Y as f32;
         for (index, item) in self.items.into_iter().enumerate() {
             if item.separator_before {
+                row_top += MENU_SEPARATOR_HEIGHT as f32;
                 column = column.child(
                     div()
                         .mx(px(MENU_ITEM_MARGIN_X as f32))
@@ -1740,6 +1780,8 @@ impl RenderOnce for TitlebarMenu {
                         .bg(separator.to_hsla()),
                 );
             }
+            let item_top = row_top;
+            row_top += MENU_ITEM_HEIGHT as f32;
             let iid = child_id(&id, format!("item-{index}"));
             // 子菜单面板 id（嵌套 TitlebarMenu 的根 id）：父项与面板的
             // 悬停共同决定延迟收起是否生效。
@@ -1777,6 +1819,7 @@ impl RenderOnce for TitlebarMenu {
                     d.cursor_pointer().on_hover({
                         let id = iid.clone();
                         let hover_cb = on_hover_item.clone();
+                        let leaf_cb = on_hover_leaf.clone();
                         let close_cb = on_close_submenu.clone();
                         let panel_id = sub_panel_id.clone();
                         move |entered: &bool, window: &mut Window, cx: &mut App| {
@@ -1786,18 +1829,27 @@ impl RenderOnce for TitlebarMenu {
                                     if let Some(cb) = &hover_cb {
                                         cb(index, window, cx);
                                     }
+                                } else if let Some(cb) = &leaf_cb {
+                                    cb(action, true, window, cx);
                                 }
-                            } else if has_children && open_here {
-                                // 指针离开展开的父项：延迟检查是否也该收起
-                                //（移入子菜单面板则保留）。
-                                if let Some(cb) = &close_cb {
-                                    schedule_submenu_close(
-                                        id.clone(),
-                                        panel_id.clone(),
-                                        cb.clone(),
-                                        window,
-                                        cx,
-                                    );
+                            } else {
+                                if has_children && open_here {
+                                    // 指针离开展开的父项：延迟检查是否也该收起
+                                    //（移入子菜单面板则保留）。
+                                    if let Some(cb) = &close_cb {
+                                        schedule_submenu_close(
+                                            id.clone(),
+                                            panel_id.clone(),
+                                            cb.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                if !has_children {
+                                    if let Some(cb) = &leaf_cb {
+                                        cb(action, false, window, cx);
+                                    }
                                 }
                             }
                         }
@@ -1901,23 +1953,46 @@ impl RenderOnce for TitlebarMenu {
                 } else {
                     width - MENU_ITEM_MARGIN_X
                 };
+                // 纵向翻转（QMenu 语义）：下方空间不足时子菜单上移，保证
+                // 整个面板落在窗口内；顶边不低于 0。窗口较矮、整块放不下时
+                // 用滚动兜底。
+                let sub_height = menu_height_for(
+                    children.len(),
+                    children.iter().filter(|item| item.separator_before).count(),
+                ) as f32;
+                let window_h = window.bounds().size.height.as_f32();
+                let anchor = anchor_y.as_f32();
+                let mut sub_top = anchor + item_top;
+                if sub_top + sub_height > window_h {
+                    sub_top = (window_h - sub_height).max(0.0);
+                }
+                let sub_offset = sub_top - anchor - item_top;
+                let sub_max_height = (window_h - sub_top).max(0.0);
                 let parent_cb = on_item.clone();
                 let close_cb = on_close_submenu.clone();
+                let leaf_cb = on_hover_leaf.clone();
                 let panel_id = sub_panel_id.clone();
                 let row_id = iid.clone();
                 row = row.child(
                     div()
                         .absolute()
                         .left(px(sub_x as f32))
-                        .top(px(0.))
+                        .top(px(sub_offset))
                         .child(
                             TitlebarMenu::new(sub_panel_id.clone())
                                 .items(children)
                                 .open_submenu(None)
                                 .submenu_left(submenu_left)
+                                .anchor_y(px(sub_top))
+                                .max_height(px(sub_max_height))
                                 .on_item(move |sub_action, window, cx| {
                                     if let Some(cb) = &parent_cb {
                                         cb(sub_action, window, cx);
+                                    }
+                                })
+                                .on_hover_leaf(move |sub_action, entered, window, cx| {
+                                    if let Some(cb) = &leaf_cb {
+                                        cb(sub_action, entered, window, cx);
                                     }
                                 })
                                 // 指针离开子菜单面板 → 延迟检查收起（父项
@@ -1949,6 +2024,16 @@ impl RenderOnce for TitlebarMenu {
         // 不裁切内容：子菜单要向右溢出面板边界。
         let border_color = border.to_hsla();
         let panel_hover = on_hover_change.clone();
+        // 项过多时限制内容高度并纵向滚动（QMenu 的滚动箭头语义）；
+        // 边框 canvas 画在面板边界上，跟着滚动容器一起裁切。
+        let column = match self.max_height {
+            Some(max_h) => div()
+                .max_h(max_h)
+                .overflow_y_scrollbar()
+                .child(column)
+                .into_any_element(),
+            None => column.into_any_element(),
+        };
         div()
             .id(id.clone())
             .w(px(width as f32))
