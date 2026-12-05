@@ -13,6 +13,7 @@ pub mod about;
 pub mod alert;
 pub mod buttons;
 pub mod combobox;
+pub mod comet;
 pub mod dialogs;
 pub mod drawer;
 pub mod edits;
@@ -148,6 +149,12 @@ pub use effects::{
     WATER_BACK_SPEED, WATER_FRONT_SPEED, WATER_IMAGE_HEIGHT_RATIO, WATER_IMAGE_WIDTH_RATIO,
     WATER_MIN_SIZE, WATER_POPS, WATER_POP_SPEED, WATER_SVG_HEIGHT, WATER_SVG_WIDTH,
     WATER_TIMER_MS, WAVE_Y_TABLE,
+};
+pub use comet::{
+    comet_particle, comet_particle_count, comet_playhead_x, comet_ratio_at, comet_track_inset,
+    start_comet_progress, stop_comet_progress, CometParticle, CometProgress, CometProgressState,
+    COMET_DEFAULT_HEIGHT, COMET_DEFAULT_WIDTH, COMET_DOT_GAP, COMET_DRAG_PARTICLES_PER_SECOND,
+    COMET_MAX_PARTICLES, COMET_PARTICLES_PER_SECOND, COMET_TIMER_MS, COMET_TRACK_INSET_RATIO,
 };
 pub use filedialog::{
     FileDialog, FileDialogMetrics, FileEntry, FileEntryKind, FileFilter, FileGlyph, FileHistory,

@@ -125,7 +125,7 @@ impl Render for Gallery {
                                     .on_click(move |_, _, cx| {
                                         let _ = h.update(cx, |g, cx| {
                                             g.selected = i;
-                                            g.sync_water_playing(cx);
+                                            g.sync_effects_playing(cx);
                                             g.sync_imageviewer_gif(cx);
                                             cx.notify();
                                         });

@@ -92,10 +92,11 @@ pub(crate) struct Gallery {
     pub(crate) drawer_group_a: gpui_kit::Entity<widgets::DrawerState>,
     pub(crate) drawer_group_b: gpui_kit::Entity<widgets::DrawerState>,
     pub(crate) drawer_group: gpui_kit::Entity<widgets::DrawerGroupState>,
-    // 进度特效族（T23）：水波进度（动画/冻结相位）、圆环点击值、跑马灯
+    // 进度特效族（T23）：水波进度（动画/冻结相位）、慧光进度、圆环点击值、跑马灯
     pub(crate) water_state: gpui_kit::Entity<widgets::WaterProgressState>,
     pub(crate) water_frozen: gpui_kit::Entity<widgets::WaterProgressState>,
     pub(crate) water_done: gpui_kit::Entity<widgets::WaterProgressState>,
+    pub(crate) comet_state: gpui_kit::Entity<widgets::CometProgressState>,
     pub(crate) circle_value: i32,
     pub(crate) tick_playing: bool,
     pub(crate) tick_direction: TickDirection,
@@ -240,7 +241,7 @@ impl Gallery {
             cx.observe(st, |_, _, cx| cx.notify()).detach();
         }
         // 进度特效族（T23）：主水波 60%。**只在 Effects 页可见时运行**（见
-        // `sync_water_playing`）：33ms 定时器会驱动整个画廊 30fps 全窗重绘，
+        // `sync_effects_playing`）：33ms 定时器会驱动整个画廊 30fps 全窗重绘，
         // 长期驻留会让空闲 CPU 与弱 GPU 带宽白白消耗。第二只冻结在 183 tick
         // 相位（双波层可见，截图可复现）；第三只 100% 静态（35% 字号）。相位取
         // 33ms 的整数倍（6039 / 9009ms），与 C++ 探针的 tick 数一致（T53）。
@@ -264,6 +265,16 @@ impl Gallery {
                 .with_value(100)
                 .with_elapsed_ms(9009.0)
         });
+        // 慧光进度条：截图模式固定相位，正常模式在 Effects 页可见时播放。
+        let comet_state = cx.new(|_| {
+            let state = widgets::CometProgressState::new().with_value(0.62);
+            if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
+                state.with_elapsed_ms(1600.0)
+            } else {
+                state
+            }
+        });
+        cx.observe(&comet_state, |_, _, cx| cx.notify()).detach();
         // 编辑族（T24）：面包屑用 "/" 分隔（路径演示）；只读样例展示 tagColor
         // 圆点；快捷键从 Ctrl+Shift+S 起录；IPv4 预填 192.168.1.10。
         let crumb_state = cx.new(|cx| {
@@ -384,6 +395,7 @@ impl Gallery {
             water_state,
             water_frozen,
             water_done,
+            comet_state,
             circle_value: 40,
             tick_playing: true,
             tick_direction: TickDirection::LeftToRight,
@@ -446,26 +458,33 @@ impl Gallery {
             fd_status,
             fd_filename,
         };
-        gallery.sync_water_playing(cx);
+        gallery.sync_effects_playing(cx);
         gallery.sync_imageviewer_gif(cx);
         gallery
     }
 
-    /// 水波进度只在 Effects 页可见时运行。
+    /// 进度特效只在 Effects 页可见时运行。
     ///
-    /// `DWaterProgress::start()` 的 33ms 循环会 `cx.notify()`，gpui 随即重绘
-    /// 整个窗口——与当前页无关。把启停绑到页面可见性，避免其它页空闲时仍以
-    /// 30fps 空转（弱 GPU 上这是切页卡顿与 CPU 占用的主要来源之一）。
-    pub(crate) fn sync_water_playing(&self, cx: &mut Context<Self>) {
+    /// `DWaterProgress::start()` 的 33ms 循环与慧光进度条的 16ms 循环都会
+    /// `cx.notify()`，gpui 随即重绘整个窗口——与当前页无关。把启停绑到页面
+    /// 可见性，避免其它页空闲时仍以 30/60fps 空转（弱 GPU 上这是切页卡顿与
+    /// CPU 占用的主要来源之一）。
+    pub(crate) fn sync_effects_playing(&self, cx: &mut Context<Self>) {
         if SCREENSHOT_MODE.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let on_effects = self.selected == EFFECTS_PAGE;
-        let playing = self.water_state.read(cx).is_playing();
-        if on_effects && !playing {
+        let water_playing = self.water_state.read(cx).is_playing();
+        if on_effects && !water_playing {
             widgets::start_water_progress(&self.water_state, cx);
-        } else if !on_effects && playing {
+        } else if !on_effects && water_playing {
             widgets::stop_water_progress(&self.water_state, cx);
+        }
+        let comet_playing = self.comet_state.read(cx).is_playing();
+        if on_effects && !comet_playing {
+            widgets::start_comet_progress(&self.comet_state, cx);
+        } else if !on_effects && comet_playing {
+            widgets::stop_comet_progress(&self.comet_state, cx);
         }
     }
 

@@ -242,7 +242,7 @@ let paletted = DtkIcon::from_theme("app")
 | 按钮 | `PushButton` `SuggestButton` `WarningButton` `IconButton` `ToolButton` `ButtonBox`/`ButtonBoxButton` `FloatingButton` `CommandLinkButton`（`ButtonKind`/`ButtonColors`/`BrushRole`） |
 | 输入 | `line_edit` `password_edit` `search_edit` `file_chooser_edit`（`EchoMode`/`SuggestSideButton`）、`SpinBox`（`SpinBoxLogic`）、`TextEdit` |
 | 选择器 | `SwitchButton` `CheckBox`（`TriState`）`RadioButton`、Slider（gpui-kit 包装，DTK 行高/柄厚） |
-| 进度/加载 | `ProgressBar` `ColoredProgressBar` `IndeterminateProgressBar` `Spinner`（`SpinnerSize`）`CircleProgress` `WaterProgressState` `TickEffect`（`TickDirection`） |
+| 进度/加载 | `ProgressBar` `ColoredProgressBar` `IndeterminateProgressBar` `Spinner`（`SpinnerSize`）`CircleProgress` `WaterProgressState` `CometProgress`（`CometProgressState`）`TickEffect`（`TickDirection`） |
 | 列表/视图 | `ListView`（`ListViewState`/`BackgroundType`/`FlatRow`）`ScrollBar` `ScrollArea` `TreeView`（`TreeNode`/`SortIndicator`/`HeaderView`）`ImageViewer`（`ImageViewerState`/`FitMode`） |
 | 容器 | `Frame` `HorizontalLine` `VerticalLine` `BackgroundGroup` `GroupBox` |
 | 对话框 | `Dialog` `InputDialog` `DialogButton`（`DialogButtonKind`）`AlertControl` `AboutDialog` `LicenseDialog` `FileDialog` |

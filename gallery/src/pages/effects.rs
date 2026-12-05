@@ -109,6 +109,53 @@ pub(crate) fn build_effects_page(
         }
     });
 
+    // ---- CometProgress：慧光进度条（自绘粒子尾迹 + 可拖拽 seek） ----------
+    let comet_value = g.comet_state.read(cx).value();
+    let comet_playing = g.comet_state.read(cx).is_playing();
+    let comet = widgets::CometProgress::new("effects-comet", g.comet_state.clone())
+        .size(720., 32.)
+        .on_seek({
+            let st = g.comet_state.clone();
+            move |value, _, cx| {
+                st.update(cx, |s, cx| {
+                    s.set_value(value);
+                    cx.notify();
+                });
+            }
+        });
+    let comet_toggle = PushButton::new(
+        "comet-toggle",
+        if comet_playing { "暂停慧光" } else { "播放慧光" },
+    )
+    .on_click({
+        let st = g.comet_state.clone();
+        move |_, _, cx| {
+            if st.read(cx).is_playing() {
+                widgets::stop_comet_progress(&st, cx);
+            } else {
+                widgets::start_comet_progress(&st, cx);
+            }
+        }
+    });
+    let comet_minus = PushButton::new("comet-minus", "−10%").on_click({
+        let st = g.comet_state.clone();
+        move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                s.set_value(s.value() - 0.1);
+                cx.notify();
+            });
+        }
+    });
+    let comet_plus = PushButton::new("comet-plus", "+10%").on_click({
+        let st = g.comet_state.clone();
+        move |_, _, cx| {
+            st.update(cx, |s, cx| {
+                s.set_value(s.value() + 0.1);
+                cx.notify();
+            });
+        }
+    });
+
     // ---- DTickEffect：360×32 视口，两份副本循环平移 ------------------------
     let tick_playing = g.tick_playing;
     let tick_direction = g.tick_direction;
@@ -391,6 +438,7 @@ pub(crate) fn build_effects_page(
                         .child(
                             "DWaterProgress：33ms 定时器推进的水波进度（渐变圆 + back/front 波层 + \
                              气泡 + 白色百分比）；DCircleProgress：12 点顺时针圆环，点击发 clicked；\
+                             CometProgress：彗尾流光进度，粒子尾迹 + 点击/拖拽 seek；\
                              DTickEffect：把内容画两份并按 int(长/30)×1000ms 循环平移。",
                         ),
                 )
@@ -435,6 +483,34 @@ pub(crate) fn build_effects_page(
                                 .text_size(px(12.))
                                 .text_color(p.text_tips().to_hsla())
                                 .child(format!("当前值 {water_value}%")),
+                        ),
+                )
+                .child(section(
+                    "CometProgress（慧光进度条）",
+                    "Romus 播放区设计稿提取的自绘进度：未播放段是等距光点，已播放段是\
+                     深→亮→浅的分段光带；播放头带多层辉光/圆环，拖出带重力衰减的粒子尾迹；\
+                     点击或拖拽可 seek（拖拽时粒子发射率 90/s → 240/s）。",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(comet)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(comet_toggle)
+                                .child(comet_minus)
+                                .child(comet_plus)
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.text_tips().to_hsla())
+                                        .child(format!("当前值 {:.0}%", comet_value * 100.0)),
+                                ),
                         ),
                 )
                 .child(section(
