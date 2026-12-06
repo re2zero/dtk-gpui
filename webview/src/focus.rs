@@ -185,10 +185,16 @@ fn synthetic_focus_event(window: &gtk::gdk::Window, is_in: bool) -> gtk::gdk::Ev
     use gtk::glib::translate::{FromGlibPtrFull as _, ToGlibPtr as _};
 
     // SAFETY: gdk_event_new 返回持有的事件；字段填合法值后由 Event 包装接管。
+    // window 字段按 GdkEvent 契约持**强引用**（gdk_event_copy 会 ref、
+    // gdk_event_free 会 unref）：必须 to_glib_full 取得引用再移交事件。
+    // 借指针（to_glib_none）会让每次合成事件在 drop 时额外 unref 一次目标
+    // GdkWindow——几次焦点进出后活着的窗口被提前释放，下一个事件派发在
+    // gdk_event_copy → g_object_ref 上踩野指针 SIGSEGV（2026-12-06 deb 崩溃
+    // 实证，13 对跨界点击必现，见 BitFun crash.log + coredump）。
     unsafe {
         let raw = gtk::gdk::ffi::gdk_event_new(gtk::gdk::ffi::GDK_FOCUS_CHANGE);
         let focus = &mut (*raw).focus_change;
-        focus.window = window.to_glib_none().0;
+        focus.window = window.to_glib_full();
         focus.in_ = is_in as _;
         focus.send_event = 1;
         gtk::gdk::Event::from_glib_full(raw)
