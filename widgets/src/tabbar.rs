@@ -145,6 +145,9 @@ pub const TAB_FLASH_MS: u64 = TAB_FLASH_LOOP_MS * 3;
 #[deprecated(note = "改用 DtkTheme FontConfig（cx.dtk_font().effective_family()）；下一里程碑删除")]
 pub const TAB_FONT_FAMILY: &str = "Noto Sans CJK SC";
 
+/// 标签溢出滚动按钮宽度（QTabBar 滚动箭头；覆盖在标签条两端）。
+pub const TAB_SCROLL_BUTTON_WIDTH: f64 = 16.0;
+
 /// 拖入遮罩/闪烁色（dtabbar.cpp maskColor = flashColor = QColor(0,0,255,125)）。
 pub fn tab_mask_color() -> Hsla {
     rgba(0x0000FF7D).into()
@@ -412,6 +415,10 @@ pub struct TabBarState {
     /// 由 `TabBar::min_tab_width` / `max_tab_width` 每帧写入）。
     min_tab_width: f64,
     max_tab_width: f64,
+    /// 标签溢出时的横向滚动偏移（QTabBar `usesScrollButtons`；0=最左）。
+    scroll_offset: f64,
+    /// 溢出时两端滚动按钮占用的内缩（16px；无溢出为 0）。
+    scroll_inset: f64,
 }
 
 impl Default for TabBarState {
@@ -434,6 +441,8 @@ impl TabBarState {
             bounds: (0.0, 0.0, 0.0, 0.0),
             min_tab_width: 0.0,
             max_tab_width: f64::INFINITY,
+            scroll_offset: 0.0,
+            scroll_inset: 0.0,
         }
     }
 
@@ -512,6 +521,52 @@ impl TabBarState {
         self.mask = on;
     }
 
+    /// 溢出时两端滚动按钮占用的内缩（QTabBar 的滚动按钮占据标签视口）。
+    fn viewport_inset(content_width: f64, bar_width: f64) -> f64 {
+        if content_width > bar_width + 0.5 && bar_width > 2.0 * TAB_SCROLL_BUTTON_WIDTH {
+            TAB_SCROLL_BUTTON_WIDTH
+        } else {
+            0.0
+        }
+    }
+
+    /// 最大滚动偏移（按去掉两端滚动按钮后的视口计算）。
+    fn max_scroll_offset(content_width: f64, bar_width: f64) -> f64 {
+        let inset = Self::viewport_inset(content_width, bar_width);
+        (content_width - (bar_width - 2.0 * inset)).max(0.0)
+    }
+
+    /// 窗口/标签条局部 x → 内容坐标（去掉滚动按钮内缩、加上滚动偏移）。
+    fn content_x(&self, x: f64) -> f64 {
+        x + self.scroll_offset - self.scroll_inset
+    }
+
+    /// 滚动一页（QTabBar 滚动按钮语义）；返回是否变化。
+    fn scroll_by(&mut self, delta: f64, content_width: f64, bar_width: f64) -> bool {
+        let max = Self::max_scroll_offset(content_width, bar_width);
+        let next = (self.scroll_offset + delta).clamp(0.0, max);
+        if (next - self.scroll_offset).abs() < 0.5 {
+            return false;
+        }
+        self.scroll_offset = next;
+        true
+    }
+
+    /// 外部拖入（跨窗口）时的插入下标：按窗口坐标 x 换算到标签条局部，
+    /// 与条内拖动使用同一 QTabBar `tabInsertIndexFromMouse` 规则。
+    pub fn external_insert_index(
+        &self,
+        window_x: f32,
+        cx: &App,
+        window: &mut Window,
+        closable: bool,
+        mode: SizeMode,
+    ) -> usize {
+        let x = self.content_x(self.local_x(window_x));
+        let rects = layout_tab_rects(&self.measure_widths(cx, window, closable, mode));
+        tab_insert_index(x, &rects)
+    }
+
     /// 从外部拖入：在 `index` 插入并闪烁。
     pub fn insert_tab_from_drag(&mut self, index: usize, item: TabItem) {
         self.insert_tab(index, item);
@@ -570,6 +625,7 @@ impl TabBarState {
     ) -> bool {
         let widths = self.measure_widths(cx, window, closable, mode);
         let rects = layout_tab_rects(&widths);
+        let x = self.content_x(x);
         if let Some(rect) = rects.get(index).copied() {
             let paint = tab_paint_rect_for(mode, rect);
             let close = tab_close_rect(paint);
@@ -617,7 +673,7 @@ impl TabBarState {
         if press.dragging {
             press.drag_out = drag_out_of_bar(x, y, bar_width, mode);
             let rects = layout_tab_rects(&self.measure_widths(cx, window, closable, mode));
-            press.insert = tab_insert_index(x, &rects);
+            press.insert = tab_insert_index(self.content_x(x), &rects);
         }
         self.press = Some(press);
         (press.dragging, press.drag_out, press.insert) != before
@@ -820,6 +876,34 @@ impl RenderOnce for TabBar {
         let rects = layout_tab_rects(&widths);
         let tabs_end = rects.last().map(|r| r.0 + r.1).unwrap_or(0.0);
         let selected = snapshot.current();
+        // 滚动视口：选中标签始终完整可见（切换/插入/关闭后自动归位）。
+        let bar_width = f64::from(snapshot.bounds.2);
+        let add_width = if self.add_button {
+            TAB_ADD_GAP + TAB_ADD_BUTTON_SIZE
+        } else {
+            0.0
+        };
+        let content_width = tabs_end + add_width;
+        let max_scroll = TabBarState::max_scroll_offset(content_width, bar_width);
+        let inset = TabBarState::viewport_inset(content_width, bar_width);
+        let stored_scroll = snapshot.scroll_offset;
+        let stored_inset = snapshot.scroll_inset;
+        let mut scroll_offset = stored_scroll.clamp(0.0, max_scroll);
+        if max_scroll > 0.5 {
+            if let Some(i) = selected {
+                if let Some(&(x, w)) = rects.get(i) {
+                    let view_left = inset + scroll_offset;
+                    let view_right = bar_width - inset + scroll_offset;
+                    if x < view_left {
+                        scroll_offset = (x - inset).max(0.0);
+                    } else if x + w > view_right {
+                        scroll_offset = (x + w - bar_width + inset).clamp(0.0, max_scroll);
+                    }
+                }
+            }
+        }
+        let overflow = max_scroll > 0.5;
+        let arrow_zone = inset > 0.0;
         let hovered = snapshot.hovered;
         let mask = snapshot.mask;
         let flash = snapshot.flash;
@@ -832,6 +916,12 @@ impl RenderOnce for TabBar {
             .iter()
             .map(|t| (t.label.clone(), t.icon.clone()))
             .collect();
+        if (scroll_offset - stored_scroll).abs() > 0.5 || (inset - stored_inset).abs() > 0.5 {
+            state.update(cx, |s, _| {
+                s.scroll_offset = scroll_offset;
+                s.scroll_inset = inset;
+            });
+        }
 
         let radius = frame_radius_for(mode);
         let text_color = p.window_text().to_hsla();
@@ -876,6 +966,12 @@ impl RenderOnce for TabBar {
         } else {
             rects.clone()
         };
+
+        // 绘制位置减去滚动偏移；命中测试在事件路径里用布局坐标 + offset。
+        let positions: Vec<(f64, f64)> = positions
+            .into_iter()
+            .map(|(x, w)| (x - scroll_offset + inset, w))
+            .collect();
 
         // ---- 动效模式：选中底交给独立指示条（可在标签间滑动）；截图 /
         // reduce_motion 下保留每个标签自绘选中底的静态路径，保证像素回归不变。
@@ -1132,7 +1228,7 @@ impl RenderOnce for TabBar {
         // 1px FrameBorder（chameleon PE_PanelButtonCommand；hover/press 不改底色）。
         let mut add: Option<gpui_kit::AnyElement> = None;
         if self.add_button {
-            let add_x = tabs_end + TAB_ADD_GAP;
+            let add_x = inset + tabs_end + TAB_ADD_GAP - scroll_offset;
             let state_add = state.clone();
             let on_add = self.on_add.clone();
             add = Some(
@@ -1201,6 +1297,83 @@ impl RenderOnce for TabBar {
                 .into_any_element()
         });
 
+        // ---- 溢出滚动按钮（QTabBar usesScrollButtons）：左右各 16px，
+        // 覆盖在标签之上；标签偏移由 scroll_offset 驱动。
+        let mut scroll_buttons: Vec<gpui_kit::AnyElement> = Vec::new();
+        if overflow && arrow_zone {
+            let step = ((bar_width - 2.0 * TAB_SCROLL_BUTTON_WIDTH) * 0.8).max(40.0);
+            for (left, enabled) in [
+                (true, scroll_offset > 0.5),
+                (false, scroll_offset < max_scroll - 0.5),
+            ] {
+                let st = state.clone();
+                let bg = p.window().to_hsla();
+                let mut color = text_color;
+                if !enabled {
+                    color.a *= 0.25;
+                }
+                let x = if left {
+                    0.0
+                } else {
+                    bar_width - TAB_SCROLL_BUTTON_WIDTH
+                };
+                scroll_buttons.push(
+                    div()
+                        .id(child_id(&id, if left { "scroll-left" } else { "scroll-right" }))
+                        .absolute()
+                        .left(px(x as f32))
+                        .top(px(0.))
+                        .w(px(TAB_SCROLL_BUTTON_WIDTH as f32))
+                        .h_full()
+                        .bg(bg)
+                        .occlude()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            window.prevent_default();
+                            if enabled {
+                                st.update(cx, |s, cx| {
+                                    if s.scroll_by(
+                                        if left { -step } else { step },
+                                        content_width,
+                                        bar_width,
+                                    ) {
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            gpui_kit::canvas(
+                                |_, _, _| (),
+                                move |bounds, _, window, _| {
+                                    let mut path = gpui_kit::PathBuilder::fill();
+                                    let cx_ = bounds.origin.x + bounds.size.width / 2.0;
+                                    let cy_ = bounds.origin.y + bounds.size.height / 2.0;
+                                    let d = px(4.0);
+                                    if left {
+                                        path.move_to(gpui_kit::point(cx_ + px(2.), cy_ - d));
+                                        path.line_to(gpui_kit::point(cx_ - px(2.), cy_));
+                                        path.line_to(gpui_kit::point(cx_ + px(2.), cy_ + d));
+                                    } else {
+                                        path.move_to(gpui_kit::point(cx_ - px(2.), cy_ - d));
+                                        path.line_to(gpui_kit::point(cx_ + px(2.), cy_));
+                                        path.line_to(gpui_kit::point(cx_ - px(2.), cy_ + d));
+                                    }
+                                    path.close();
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, color);
+                                    }
+                                },
+                            )
+                            .w_full()
+                            .h_full(),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
         // ---- 鼠标交互（父级统一处理；子元素事件冒泡）
         let state_down = state.clone();
         let state_move = state.clone();
@@ -1249,7 +1422,8 @@ impl RenderOnce for TabBar {
                 .h_full(),
             )
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                let x = state_down.read(cx).local_x(f32::from(event.position.x));
+                let local_x = state_down.read(cx).local_x(f32::from(event.position.x));
+                let x = local_x + state_down.read(cx).scroll_offset;
                 let y = state_down.read(cx).local_y(f32::from(event.position.y));
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
@@ -1262,7 +1436,8 @@ impl RenderOnce for TabBar {
                 if let Some(i) = tab_index_at(x, &rects) {
                     let prev = state_down.read(cx).selected;
                     let started = state_down.update(cx, |s, cx| {
-                        let started = s.press_start(i, x, cx, window, closable, mode);
+                        // press_start 内部负责 content_x 换算，传未偏移的局部坐标。
+                        let started = s.press_start(i, local_x, cx, window, closable, mode);
                         if started {
                             cx.notify();
                         }
@@ -1332,7 +1507,8 @@ impl RenderOnce for TabBar {
                 }
             })
             .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, window, cx| {
-                let x = state_right.read(cx).local_x(f32::from(event.position.x));
+                let x = state_right.read(cx).local_x(f32::from(event.position.x))
+                    + state_right.read(cx).scroll_offset;
                 let y = state_right.read(cx).local_y(f32::from(event.position.y));
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
@@ -1346,7 +1522,8 @@ impl RenderOnce for TabBar {
                 }
             })
             .on_mouse_down(MouseButton::Middle, move |event: &MouseDownEvent, window, cx| {
-                let x = state_middle.read(cx).local_x(f32::from(event.position.x));
+                let x = state_middle.read(cx).local_x(f32::from(event.position.x))
+                    + state_middle.read(cx).scroll_offset;
                 let y = state_middle.read(cx).local_y(f32::from(event.position.y));
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
@@ -1364,6 +1541,7 @@ impl RenderOnce for TabBar {
             .children(tabs)
             .children(flashes)
             .children(add)
+            .children(scroll_buttons)
             .when(mask, |d| {
                 d.child(
                     div()
@@ -1447,6 +1625,19 @@ mod tests {
         // 条高 40 / 32、命中高 36 / 28。
         assert_eq!(crate::sizemode::tab_bar_height(SizeMode::Normal), 40.0);
         assert_eq!(crate::sizemode::tab_bar_height(SizeMode::Compact), 32.0);
+    }
+
+    #[test]
+    fn overflow_scroll_reserves_button_inset() {
+        // 600px 视口、800px 内容：两端各留 16px 滚动按钮，最大偏移 232。
+        assert_eq!(TabBarState::viewport_inset(800.0, 600.0), 16.0);
+        assert_eq!(TabBarState::max_scroll_offset(800.0, 600.0), 232.0);
+        // 恰好放下 / 空内容：无内缩、无偏移。
+        assert_eq!(TabBarState::viewport_inset(600.0, 600.0), 0.0);
+        assert_eq!(TabBarState::max_scroll_offset(600.0, 600.0), 0.0);
+        // 极窄标签条放不下两个按钮：不内缩，按普通裁剪。
+        assert_eq!(TabBarState::viewport_inset(200.0, 20.0), 0.0);
+        assert_eq!(TabBarState::max_scroll_offset(200.0, 20.0), 180.0);
     }
 
     #[test]
