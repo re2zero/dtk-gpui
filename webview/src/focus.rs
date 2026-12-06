@@ -204,7 +204,7 @@ fn synthetic_focus_event(window: &gtk::gdk::Window, is_in: bool) -> gtk::gdk::Ev
 /// GPUI 顶层窗口的 XID（上游 X11Parent 同源：经 `HasWindowHandle` trait 取
 /// 原始句柄；GPUI 自带的固有 `window_handle()` 返回的是 AnyWindowHandle）。
 #[cfg(target_os = "linux")]
-fn host_window_xid(window: &Window) -> Option<x11::xlib::Window> {
+pub(crate) fn host_window_xid(window: &Window) -> Option<x11::xlib::Window> {
     use lb_wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
     match handle {
@@ -291,7 +291,7 @@ fn debug_probe(wry: &WebView) {
 
 /// 在 GDK（即 wry/GTK 同一条）X 连接上执行一段 xlib 调用，前后配 error trap。
 #[cfg(target_os = "linux")]
-fn with_gdk_xdisplay(f: impl FnOnce(*mut x11::xlib::Display)) {
+pub(crate) fn with_gdk_xdisplay(f: impl FnOnce(*mut x11::xlib::Display)) {
     use gtk::glib::Cast as _;
     use gtk::glib::translate::ToGlibPtr as _;
 

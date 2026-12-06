@@ -36,6 +36,10 @@
 pub mod bridge;
 mod dtk_web_view;
 mod focus;
+mod native_window;
 
 pub use bridge::css_vars;
 pub use dtk_web_view::{DtkWebView, NavWhitelist};
+pub use native_window::{
+    make_container_transparent, map_host_window, undecorate_host_window, withdraw_host_window,
+};
