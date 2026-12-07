@@ -1428,12 +1428,16 @@ impl RenderOnce for TabBar {
                 if y < TAB_HIT_TOP || y > TAB_HIT_TOP + crate::sizemode::tab_hit_height(mode) {
                     return;
                 }
-                // QTabBar 消费条内的左键按下：不消费的话，标题栏会把它当成
-                // 空白区并启动窗口移动（拖动标签会拖走整个窗口）。
-                window.prevent_default();
                 let widths = state_down.read(cx).measure_widths(cx, window, closable, mode);
                 let rects = layout_tab_rects(&widths);
-                if let Some(i) = tab_index_at(x, &rects) {
+                // 只有按在标签上才消费：否则标题栏会把空白区当成可拖动区
+                // （QTabBar 空白处的 mousePressEvent 也会 ignore 并上交）。
+                // 反过来，标签上的按下必须消费，不然拖标签会拖走整个窗口。
+                let Some(i) = tab_index_at(x, &rects) else {
+                    return;
+                };
+                window.prevent_default();
+                {
                     let prev = state_down.read(cx).selected;
                     let started = state_down.update(cx, |s, cx| {
                         // press_start 内部负责 content_x 换算，传未偏移的局部坐标。
