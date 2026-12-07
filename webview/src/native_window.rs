@@ -23,9 +23,9 @@
 //! lb-wry 在 GPUI 窗口内建 wry 容器（foreign X window）并在其上 realize 一个
 //! GtkWindow；GTK 默认把 widget 背景画成主题实色（DTK 深色≈黑），页眉透明的
 //! 桌面宠物窗口因此黑底（gpui 顶层与 WebKit 视图都已 ARGB，只这一层挡光）。
-//! 标准透明配方：`app_paintable(true)` 抑制默认背景绘制 +
-//! `override_background_color(透明)`（视觉已是 ARGB——容器由
-//! `XCreateSimpleWindow` 从 GPUI 顶层继承 depth-32 视觉，无需再设）。
+//! 标准透明配方：`app-paintable=true` 抑制默认背景绘制（视觉已是 ARGB——
+//! 容器由 `XCreateSimpleWindow` 从 GPUI 顶层继承 depth-32 视觉，无需再设；
+//! gtk 0.18 删了 deprecated 的背景色 setter，抑制默认绘制即够）。
 //!
 //! 全部调用走 [`with_gdk_xdisplay`]（wry/GTK 同一条 X 连接 + error trap），
 //! 非 X11 会话（XID 取不到）一律 log-and-return，行为退化为上游现状。
