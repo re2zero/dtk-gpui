@@ -950,6 +950,9 @@ pub struct Titlebar {
     icon: Option<AnyElement>,
     title: Option<SharedString>,
     center: Option<(f64, AnyElement)>,
+    /// 中央控件铺满左右区之间的空间（`setCustomWidget` 的默认布局：控件
+    /// 从图标之后开始、到右侧按钮之前结束），而不是按固定宽度居中。
+    center_fill: bool,
     left: Vec<(f64, AnyElement)>,
     right: Vec<(f64, AnyElement)>,
     buttons: Vec<WindowButton>,
@@ -977,6 +980,7 @@ impl Titlebar {
             icon: None,
             title: None,
             center: None,
+            center_fill: false,
             left: Vec::new(),
             right: Vec::new(),
             buttons: default_window_buttons(true),
@@ -1018,6 +1022,18 @@ impl Titlebar {
     /// `addWidget(w)`（无对齐）：中央自定义控件，`width` 用于中央区居中计算。
     pub fn center(mut self, width: f64, widget: impl IntoElement) -> Self {
         self.center = Some((width, widget.into_any_element()));
+        self.center_fill = false;
+        self
+    }
+
+    /// `setCustomWidget(w)`：中央自定义控件铺满左右区之间的整段空间。
+    ///
+    /// DTK 的 `DTitlebar::setCustomWidget` 把控件放进图标之后、窗口按钮之前
+    /// 的中央区并让其随窗口伸缩（应用内标签条依赖这个行为：标签从左侧
+    /// 图标后开始排列，而不是整条固定宽度居中）。
+    pub fn center_fill(mut self, widget: impl IntoElement) -> Self {
+        self.center = Some((0.0, widget.into_any_element()));
+        self.center_fill = true;
         self
     }
 
@@ -1157,7 +1173,13 @@ impl RenderOnce for Titlebar {
         };
         let left_width = self.left_width();
         let right_width = self.right_width(mode);
-        let (inset_l, inset_r) = titlebar_center_insets(left_width, right_width);
+        // 固定宽度居中时按对侧宽度内缩，保证中央区居中于整条标题栏；
+        // 铺满模式直接从左右区边缘开始，不再做整条居中换算。
+        let (inset_l, inset_r) = if self.center_fill {
+            (0.0, 0.0)
+        } else {
+            titlebar_center_insets(left_width, right_width)
+        };
         let id = self.id.clone();
         let separator = titlebar_separator_color(&p);
         let strip = self.sidebar_strip;
@@ -1266,14 +1288,16 @@ impl RenderOnce for Titlebar {
             .items_center()
             .justify_center()
             .child(match self.center.take() {
-                Some((w, widget)) => div()
-                    .w(px(w as f32))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(widget)
-                    .into_any_element(),
+                Some((w, widget)) => {
+                    let container = div().h_full().flex().items_center();
+                    let container = if self.center_fill {
+                        // 铺满：子控件撑满中央区，内部自行左对齐（标签条）。
+                        container.w_full().min_w(px(0.)).child(widget)
+                    } else {
+                        container.w(px(w as f32)).justify_center().child(widget)
+                    };
+                    container.into_any_element()
+                }
                 None => div()
                     .text_size(px(TITLEBAR_FONT_SIZE as f32))
                     .line_height(px(TITLEBAR_LINE_HEIGHT as f32))
@@ -1382,7 +1406,9 @@ impl RenderOnce for Titlebar {
                 let id = drag_id.clone();
                 move |_, _, cx: &mut App| remove_flag(&id, "drag-ready", cx)
             })
-            .when(!self.transparent, |d| d.bg(p.base().to_hsla()))
+            // 标题栏与窗口同底色（Qt QWidget 默认 Window role）。用 Base 会
+            // 变成输入框/选中标签的白色，和窗口、标签条的 Window 色分层。
+            .when(!self.transparent, |d| d.bg(p.window().to_hsla()))
             .when(bar_corner > 0.0, |d| {
                 d.rounded_tl(px(bar_corner as f32))
                     .rounded_tr(px(bar_corner as f32))
@@ -2036,6 +2062,10 @@ impl RenderOnce for TitlebarMenu {
         };
         div()
             .id(id.clone())
+            // 菜单是弹出层：必须对命中测试不透明，否则压在它下面的
+            // 全窗口遮罩（点击空白关闭菜单）也会收到同一次按下，在真实鼠标
+            // 的按下-抬起间隔里先把菜单关掉，菜单项的 click 就丢了。
+            .occlude()
             .w(px(width as f32))
             .font_family(font_family)
             .rounded(px(MENU_RADIUS as f32))
@@ -2260,6 +2290,18 @@ mod tests {
     fn titlebar_height_follows_size_mode() {
         assert_eq!(titlebar_height_for(SizeMode::Normal), 50.0);
         assert_eq!(titlebar_height_for(SizeMode::Compact), 40.0);
+    }
+
+    #[test]
+    fn center_fill_spans_between_left_and_right_areas() {
+        // setCustomWidget 语义：不按固定宽度居中，由渲染期铺满左右区。
+        let bar = Titlebar::new("fill").center_fill(div());
+        assert!(bar.center_fill);
+        assert_eq!(bar.center.as_ref().map(|(w, _)| *w), Some(0.0));
+        // 显式 center(width) 仍回到固定宽度居中模式。
+        let bar = bar.center(600.0, div());
+        assert!(!bar.center_fill);
+        assert_eq!(bar.center.as_ref().map(|(w, _)| *w), Some(600.0));
     }
 
     /// T2 契约：三键都有双语文案键，最大化态 Max 语义 = 还原。
