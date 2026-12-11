@@ -134,6 +134,9 @@ impl DtkWebView {
         cx: &mut App,
     ) -> lb_wry::Result<Entity<Self>> {
         let webview = WebView::build(builder, window, cx)?;
+        // 页面缩放校准：上游按 gpui_scale/gdk_scale 设 zoom，而 WebKitGTK 的
+        // devicePixelRatio 已跟随系统 DPI，二者相乘会放大两次（见函数注释）。
+        sync_page_scale(&webview);
         // 键盘焦点接线要在 build 之后（wry 容器子窗口此时已存在）。
         let focus = WebviewFocus::wire(webview.raw(), window);
         let webview = cx.new(|_| webview);
@@ -221,9 +224,10 @@ impl DtkWebView {
         self.scale
     }
 
-    /// 更新缩放采样并立即重推 CSS 变量（不设页面 zoom）。
+    /// 更新缩放采样：重新校准页面 zoom 并重推 CSS 变量。
     pub fn set_scale(&mut self, scale: f64, cx: &App) {
         self.scale = scale;
+        sync_page_scale(self.webview.read(cx));
         self.push_css_vars(cx);
     }
 
@@ -284,9 +288,57 @@ impl Render for DtkWebView {
     }
 }
 
+/// Linux/WebKitGTK 页面缩放校准：使页面 `devicePixelRatio` == 窗口
+/// `scale_factor`（GPUI 逻辑像素与页面 CSS 像素一一对应）。
+///
+/// 上游 gpui-webview 建视图时按 `gpui_scale / gdk_scale` 设 page zoom，但
+/// WebKitGTK 的 devicePixelRatio 本身已跟随系统 DPI（实测口径
+/// `base_dpr = gdk_scale × Xft.dpi/96`：144dpi、gdk_scale=1 时 = 1.5；
+/// GDK_SCALE=2 时 = 3）：再乘一次 zoom 即 1.5×1.5 = 2.25，界面“放大再放大”。
+///
+/// 校准值写回上游的 zoom 状态（[`gpui_webview::WebView::set_zoom`]）而不是
+/// 直接改 WebKit 的 zoom_level：上游 prepaint 在窗口 scale 变化时会用它保存
+/// 的 zoom 重算，直接改 WebKit 会被覆盖。
+#[cfg(target_os = "linux")]
+fn sync_page_scale(webview: &gpui_webview::WebView) {
+    let resolution = gtk::gdk::Screen::default()
+        .map(|screen| screen.resolution())
+        .filter(|dpi| dpi.is_finite() && *dpi > 0.0)
+        .unwrap_or(96.0);
+    let zoom = page_zoom_for_resolution(f64::from(resolution));
+    if (webview.zoom() - zoom).abs() <= 0.001 {
+        return;
+    }
+    if let Err(error) = webview.set_zoom(zoom) {
+        log::warn!("webview: 页面缩放校准失败: {error}");
+    }
+}
+
+/// 页面 zoom（相对上游 DPI 桥接）：上游乘 `gpui_scale / gdk_scale`，而
+/// WebKitGTK 的 devicePixelRatio 是 `gdk_scale × dpi/96`，因此
+/// `zoom = 96 / dpi` 时最终 dpr == gpui_scale，且与 gdk_scale 取值无关。
+/// 结果钳制在 WebKit 支持的缩放带内。
+fn page_zoom_for_resolution(resolution: f64) -> f64 {
+    (96.0 / resolution).clamp(0.25, 5.0)
+}
+
+/// 非 Linux：页面缩放由上游平台实现负责，保持原样。
+#[cfg(not(target_os = "linux"))]
+fn sync_page_scale(_webview: &gpui_webview::WebView) {}
+
 #[cfg(test)]
 mod tests {
-    use super::NavWhitelist;
+    use super::{page_zoom_for_resolution, NavWhitelist};
+
+    #[test]
+    fn page_zoom_matches_the_system_dpi() {
+        assert_eq!(page_zoom_for_resolution(96.0), 1.0);
+        assert!((page_zoom_for_resolution(144.0) - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(page_zoom_for_resolution(192.0), 0.5);
+        // Degenerate resolutions stay inside WebKit's supported band.
+        assert_eq!(page_zoom_for_resolution(0.0), 5.0);
+        assert_eq!(page_zoom_for_resolution(f64::INFINITY), 0.25);
+    }
 
     #[test]
     fn default_allows_only_initial_url() {
