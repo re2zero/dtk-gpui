@@ -19,8 +19,10 @@ pub mod drawer;
 pub mod edits;
 pub mod effects;
 pub mod filedialog;
+pub mod fileview_statusbar;
 pub mod floating;
 pub mod i18n;
+pub mod iconview;
 pub mod imageviewer;
 pub mod inputs;
 pub mod listview;
@@ -183,6 +185,27 @@ pub use listview::{
     BackgroundType, CornerRadii, ItemPosition, ListView, ListViewState, BOUNCE_BACK_MS,
     BOUNCE_FORWARD_MS, LIST_ICON_SIZE, LIST_ITEM_HEIGHT, LIST_ITEM_WIDTH, bounce_delta,
     delegate_margins, in_quart, item_background_hover, item_corner_radii, item_position,
+};
+pub use iconview::{
+    IconItemState, IconRect, IconView, IconViewItem, IconViewState, DEFAULT_ICON_GRID_WIDTH_LEVEL,
+    DEFAULT_ICON_SIZE_LEVEL, ICON_GRID_DENSITY_MAX, ICON_GRID_DENSITY_MIN, ICON_GRID_DENSITY_STEP,
+    ICON_HORIZONTAL_MARGIN, ICON_MODE_BACK_RADIUS_COEFFICIENT, ICON_MODE_COLUMN_PADDING,
+    ICON_MODE_ICON_SPACING, ICON_MODE_RECT_RADIUS, ICON_MODE_TEXT_PADDING, ICON_SIZE_LARGE_STEP,
+    ICON_SIZE_MAX, ICON_SIZE_MIDDLE, ICON_SIZE_MIN, ICON_SIZE_NORMAL_STEP, ICON_TEXT_LINE_HEIGHT,
+    ICON_TEXT_SIZE, ICON_VIEW_SPACING, icon_background_radius, icon_column_count,
+    icon_column_margin, icon_grid_densities, icon_grid_pitch, icon_grid_width_for_level,
+    icon_horizontal_margin, icon_item_background_color, icon_item_background_rect,
+    icon_item_base_height, icon_item_height, icon_item_icon_rect, icon_item_label_rect,
+    icon_item_rect, icon_item_width, icon_size_for_level, icon_size_levels,
+    icon_vertical_top_margin, qcolor_lighter,
+};
+pub use fileview_statusbar::{
+    count_message, fill_template, selection_message, size_string, FileViewStatusBar,
+    FileViewStatusBarState, StatusBarStrings, STATUS_BAR_BOTTOM_MARGIN,
+    STATUS_BAR_CENTER_SPACING, STATUS_BAR_CONTENT_HEIGHT, STATUS_BAR_HEIGHT,
+    STATUS_BAR_RIGHT_MARGIN, STATUS_BAR_SCALING_INITIAL_MAX, STATUS_BAR_SCALING_SLIDER_WIDTH,
+    STATUS_BAR_SCALING_STRETCH_HEIGHT, STATUS_BAR_SCALING_STRETCH_MAX_WIDTH,
+    STATUS_BAR_SPINNER_SIZE, STATUS_BAR_TIP_FONT_SIZE, STATUS_BAR_TIP_MIN_WIDTH,
 };
 pub use progress::{
     ColoredProgressBar, IndeterminateProgressBar, ProgressBar, Spinner, SpinnerSize,

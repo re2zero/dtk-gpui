@@ -362,6 +362,8 @@ pub struct TabItem {
     pub label: SharedString,
     /// 可选前置图标（14px，选中时跟随 HighlightedText 着色）。
     pub icon: Option<DtkIcon>,
+    /// 该标签是否显示关闭钮（默认 true；插件接管的标签为 false）。
+    pub closable: bool,
 }
 
 impl TabItem {
@@ -369,11 +371,17 @@ impl TabItem {
         Self {
             label: label.into(),
             icon: None,
+            closable: true,
         }
     }
 
     pub fn icon(mut self, icon: DtkIcon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn closable(mut self, closable: bool) -> Self {
+        self.closable = closable;
         self
     }
 }
@@ -629,7 +637,9 @@ impl TabBarState {
         if let Some(rect) = rects.get(index).copied() {
             let paint = tab_paint_rect_for(mode, rect);
             let close = tab_close_rect(paint);
-            if tab_close_visible(closable, index == self.selected, self.hovered == Some(index))
+            // per-tab closable：插件标签没有关闭钮，点到原关闭钮区域也不吞按下。
+            let tab_closable = closable && self.tabs.get(index).is_some_and(|t| t.closable);
+            if tab_close_visible(tab_closable, index == self.selected, self.hovered == Some(index))
                 && x >= close.0
                 && x < close.0 + close.2
             {
@@ -724,7 +734,10 @@ impl TabBarState {
             .tabs
             .iter()
             .zip(texts.iter())
-            .map(|(t, &text)| tab_width_for(mode, text, closable, t.icon.is_some()).clamp(min, max))
+            .map(|(t, &text)| {
+                tab_width_for(mode, text, closable && t.closable, t.icon.is_some())
+                    .clamp(min, max)
+            })
             .collect();
         (texts, widths)
     }
@@ -911,10 +924,10 @@ impl RenderOnce for TabBar {
         let drag_order = drag.map(|p| {
             drag_preview_order(snapshot.tabs.len(), p.index, p.insert)
         });
-        let tab_data: Vec<(SharedString, Option<DtkIcon>)> = snapshot
+        let tab_data: Vec<(SharedString, Option<DtkIcon>, bool)> = snapshot
             .tabs
             .iter()
-            .map(|t| (t.label.clone(), t.icon.clone()))
+            .map(|t| (t.label.clone(), t.icon.clone(), t.closable))
             .collect();
         if (scroll_offset - stored_scroll).abs() > 0.5 || (inset - stored_inset).abs() > 0.5 {
             state.update(cx, |s, _| {
@@ -994,7 +1007,7 @@ impl RenderOnce for TabBar {
             let is_sel = selected == Some(i);
             let is_hover = hovered == Some(i);
             let is_dragged = drag.map(|p| p.index == i).unwrap_or(false);
-            let (label, icon) = tab_data[i].clone();
+            let (label, icon, tab_closable) = tab_data[i].clone();
             let tab_a11y_id = a11y::id("tab", &format!("{}-tab-{i}", id));
             let tab_a11y_label = label.clone();
             let state_hover = state.clone();
@@ -1002,7 +1015,7 @@ impl RenderOnce for TabBar {
             let on_close = self.on_close.clone();
 
             // 关闭钮几何（tab 局部坐标：right 内缩 3、垂直居中）
-            let show_close = tab_close_visible(closable, is_sel, is_hover);
+            let show_close = tab_close_visible(closable && tab_closable, is_sel, is_hover);
             let close_color = if is_sel { close_x } else { close_x };
 
             let mut el = div()
@@ -1084,7 +1097,7 @@ impl RenderOnce for TabBar {
             // 文本右端靠近关闭钮时，从 stop−offset 处开始渐变到 α100，再从 stop
             // 渐变到透明。背景是纯 Highlight → 用「Highlight 渐变覆层」精确等效
             // （文字 α 衰减 ≡ 底色按同比例叠加）。
-            if is_sel && closable {
+            if is_sel && closable && tab_closable {
                 let tw = text_widths[i];
                 if tw > 0.0 {
                     let text_x = text_left + (pw_ - TAB_TEXT_RIGHT - text_left - tw) / 2.0;
@@ -1616,6 +1629,15 @@ mod tests {
         assert_eq!(tab_width(10.0, false, false), 60.0);
         // 图标 +14+10（实测 closable "AB" 无图标 81 → 带图标 105）。
         assert_eq!(tab_width(21.0, true, true), 105.0);
+    }
+
+    #[test]
+    fn tab_item_closable_defaults_true_and_builder_sets_false() {
+        assert!(TabItem::new("a").closable);
+        assert!(!TabItem::new("a").closable(false).closable);
+        // 全局 closable 关闭时，per-tab 标志不能让关闭钮出现。
+        assert!(!tab_close_visible(false, true, true));
+        assert!(tab_close_visible(true, true, true));
     }
 
     #[test]
